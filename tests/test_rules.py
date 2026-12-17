@@ -65,3 +65,11 @@ def test_upkeep_is_idempotent_on_its_own_result():
 def test_playbook_is_frozen_data():
     assert dataclasses.is_dataclass(DEFAULT)
     assert DEFAULT.windows[1][3] == "BASO_TOKEN_MAIN"
+
+
+def test_upkeep_option_data_carries_evidence_numbers():
+    opts = by_id(upkeep_options(snap(), DEFAULT))
+    shop = opts["crew:1797"].data
+    assert (shop["처리 한도에 막힌 품목"], shop["품목 수"], shop["직원 목표"], shop["직원 최대"]) == (6, 6, 5, 23)
+    clinic = opts["wage:1787"].data
+    assert (clinic["어제 놓친 환자"], clinic["의사 현재"], clinic["의사 목표"], clinic["임금 수준"]) == (533, 4, 5, 1.1)
