@@ -12,7 +12,8 @@ from baso.runner import MUTATING_TOOLS, DecisionLog, execute, pick_window, run, 
 from tests.fakes import FakeClient, FakeDecider, fixture
 
 ME = 7
-FAST = replace(DEFAULT, est_shop_net_per_month=200_000)   # 회수 4개월 — 확장이 허가된다
+FAST = replace(DEFAULT, shop_kind="mart", shop_cost=4_000_000, est_shop_net_per_month=200_000,
+               min_shop_distance=13, max_land_price=600_000, shop_price_mul=1.05)   # 회수 4개월 — 확장이 허가된다
 
 
 def status(cash=30_000_000, ap=10, company=True):
@@ -154,8 +155,10 @@ def test_tick_continues_after_result_unknown(tmp_path):
         "get_world": world(land=[(25, 31), (44, 48)], built=[(25, 31), (44, 48)]),
         "get_facility_finance": {"facilities": [{"x": 25, "y": 31, "periodProfit": 5000}]},
         "configure_building": ResultUnknown("configure_building: HTTP 502 — 서버에서 됐는지 모름"),
+        "get_catalog": fixture("catalog.json"),
+        "get_map_overview": fixture("map_overview.json"),
     })
-    tick(client, FakeDecider([("crew:1797", "wage:1787")]), FAST, log_at(tmp_path), horizon_days=210)
+    tick(client, FakeDecider([("crew:1797", "wage:1787"), ("hold",)]), FAST, log_at(tmp_path), horizon_days=210)
     assert [c[0] for c in client.calls].count("configure_building") == 2
     recs = records(tmp_path)
     assert sum(1 for r in recs if r["kind"] == "action" and "모름" in r.get("error", "")) == 2
@@ -210,3 +213,36 @@ def test_recent_reads_previous_runs(tmp_path):
     fresh = log_at(tmp_path)
     lines = fresh.recent()
     assert len(lines) == 2 and "survey:D3" in lines[0] and "가짜 이유" in lines[0]
+
+
+def test_price_option_uses_catalog_base_and_runs(tmp_path):
+    client = FakeClient({
+        "get_status": status(cash=1_000_000),
+        "get_economy": fixture("economy.json"),
+        "get_world": world(land=[(25, 31), (44, 48)], built=[(25, 31), (44, 48)]),
+        "get_facility_finance": {"facilities": []},
+        "get_catalog": fixture("catalog.json"),
+        "configure_building": {"id": 1797},
+    })
+    decider = FakeDecider([("price:1797",)])
+    tick(client, decider, FAST, log_at(tmp_path), horizon_days=210)
+    offered = [o.id for o in decider.seen[0][2]]
+    assert "price:1797" in offered
+    cfg = [c[1] for c in client.calls if c[0] == "configure_building"]
+    assert len(cfg) == 1 and cfg[0]["buildingId"] == 1797
+    prices = {i["item"]: i["price"] for i in cfg[0]["items"]}
+    assert prices["cola"] == round(3.6 * 1.05, 2) and prices["cooking_oil"] == 7.25   # 기준가 없는 품목은 그대로
+
+
+def test_no_price_option_when_catalog_unavailable(tmp_path):
+    from baso.mcp import ServerUnavailable
+    client = FakeClient({
+        "get_status": status(cash=1_000_000),
+        "get_economy": fixture("economy.json"),
+        "get_world": world(land=[(25, 31), (44, 48)], built=[(25, 31), (44, 48)]),
+        "get_facility_finance": {"facilities": []},
+        "get_catalog": ServerUnavailable("get_catalog: HTTP 502 — 4번 시도"),
+    })
+    decider = FakeDecider([()])
+    tick(client, decider, FAST, log_at(tmp_path), horizon_days=210)
+    assert "price:1797" not in [o.id for o in decider.seen[0][2]]

@@ -5,6 +5,17 @@ from dataclasses import dataclass, field
 
 
 @dataclass(frozen=True)
+class ItemStat:
+    """상점 진열 품목 하나: 지금 가격과 어제 보고서(수요 · 처리 한도 · 판매 · 무엇에 막혔나)."""
+    item: str
+    price: float
+    demand: int
+    cap: int
+    sold: int
+    limited_by: str             # "cap" | "demand" | "stock" | "" (보고서 없음)
+
+
+@dataclass(frozen=True)
 class Building:
     id: int
     type: str
@@ -21,6 +32,7 @@ class Building:
     cap_limited_items: int      # 상점: 어제 처리 한도(cap)에 막힌 품목 수
     missed_patients: int        # 의원: 어제 놓친 환자 수
     ramp_days_left: int
+    items: tuple[ItemStat, ...] = ()
 
 
 @dataclass(frozen=True)

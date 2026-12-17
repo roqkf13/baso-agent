@@ -1,7 +1,9 @@
 """유지 선택지 — 인원 · 임금 · 자동 매입. 입출력 없음."""
 from __future__ import annotations
 
-from baso.model import Action, Option, Snapshot
+from typing import Mapping
+
+from baso.model import Action, Building, Option, Snapshot
 from baso.playbook import Playbook
 
 _NAME = {"shop": "가게", "clinic": "의원"}
@@ -23,7 +25,33 @@ def _configure(b, summary: str, oid: str, **args) -> Option:
     return Option(f"{oid}:{b.id}", summary, Action("configure_building", {"buildingId": b.id, **args}), _evidence(b))
 
 
-def upkeep_options(s: Snapshot, pb: Playbook) -> list[Option]:
+def _price_option(b: Building, pb: Playbook, base: Mapping[str, float]) -> Option | None:
+    """처리 한도에 막혔는데 수요가 넉넉하면 올리고, 수요에 막혀 처리 능력이 남으면 내린다 — 「수요 ≈ 처리량」 쪽으로.
+    실험 5 · 6: 수요가 처리량의 4~19배인 가게는 값을 올려도 판매량이 거의 안 줄어 이익이 크게 늘었다.
+    기준가가 움직여 고정 값은 낡는다(마트 순이익이 +3,220 → +1,011) — 그래서 날마다 다시 본다."""
+    new, changes, detail = [], [], {}
+    for it in b.items:
+        price = it.price
+        if it.item in base and it.cap > 0:
+            lo, hi = base[it.item] * pb.price_min_mul, base[it.item] * pb.price_max_mul
+            if it.limited_by == "cap" and it.demand > it.cap * (1 + pb.price_band):
+                price = min(round(it.price * (1 + pb.price_step_up), 2), round(hi, 2))
+            elif it.limited_by == "demand" and it.demand < it.cap * (1 - pb.price_band):
+                price = max(round(it.price * (1 - pb.price_step_down), 2), round(lo, 2))
+            detail[it.item] = {"값": it.price, "기준가 대비": round(it.price / base[it.item], 2), "수요": it.demand,
+                               "처리 한도": it.cap, "판매": it.sold, "막힌 곳": it.limited_by}
+        if price != it.price:
+            changes.append(f"{it.item} {it.price}→{price}(수요 {it.demand} · 처리 한도 {it.cap})")
+        new.append({"item": it.item, "price": price})
+    if not changes:
+        return None
+    return Option(f"price:{b.id}", f"가게({b.x},{b.y}) 값 조정 — " + ", ".join(changes),
+                  Action("configure_building", {"buildingId": b.id, "items": new}),
+                  {**_evidence(b), "품목": detail})
+
+
+def upkeep_options(s: Snapshot, pb: Playbook, retail_base: Mapping[str, float] | None = None) -> list[Option]:
+    """retail_base(품목 → 소매 기준가)가 있으면 가격 조정 선택지도 낸다(값의 상 · 하한을 기준가로 잡으므로)."""
     out: list[Option] = []
     for b in s.buildings:
         where = f"{_NAME.get(b.type, b.type)}({b.x},{b.y})"
@@ -32,6 +60,10 @@ def upkeep_options(s: Snapshot, pb: Playbook) -> list[Option]:
                 out.append(_configure(
                     b, f"{where} 직원 목표 {b.crew_target}→{b.crew_max} — 어제 {b.cap_limited_items}/{b.item_count} 품목이 "
                        f"처리 한도(cap)에 막혀 손님을 놓침", "crew", crewTarget=b.crew_max))
+            if retail_base:
+                price = _price_option(b, pb, retail_base)
+                if price:
+                    out.append(price)
             if b.auto_buy is False:
                 out.append(_configure(b, f"{where} 도매 자동 매입 켜기 — 꺼져 있으면 재고가 떨어져 못 판다",
                                       "autobuy", autoBuy=True))

@@ -8,16 +8,23 @@ from dataclasses import dataclass
 class Playbook:
     cash_reserve: float = 3_000_000           # 월 정산용 현금(모자라면 자동 대출 → 연체)
     max_land_price: float = 600_000
-    shop_kind: str = "mart"                   # build 의 kind: mart | convenience — 실험 3 · 4 로 정한다
+    # 형식 · 수치는 시험판 실험 3~7(log/2026-12-17.md)에서: 값을 맞춘 편의점이 하루 +$620~710(가동 초기 중),
+    # 회수(건설비 20% ÷ 월 순이익) 약 3개월. 소형 마트는 같은 방법으로 약 9개월이라 본대회(약 7개월)에 못 되찾는다.
+    shop_kind: str = "convenience"            # build 의 kind
     shop_size: str = "small"
-    shop_cost: float = 4_000_000
-    est_shop_net_per_month: float = 60_000    # 가동 후 월 순이익 추정 — 실측으로 바꾼다
-    shop_items: tuple[str, ...] = ("cereal", "cooking_oil", "cola", "cookie", "chips", "detergent")
-    shop_price_mul: float = 1.05              # 소매 기준가 대비
+    shop_cost: float = 300_000
+    est_shop_net_per_month: float = 18_000    # 편의점 실측 하루 +$621~709(가동 초기 효율 0.7) × 30, 보수적으로
+    shop_items: tuple[str, ...] = ("cola", "cookie", "detergent", "coffee_beans")   # 편의점 최대 4품목, 실험 7 의 조합
+    shop_price_mul: float = 1.4               # 새 가게 첫 값(소매 기준가 대비) — 실험 6: 1.4배에서도 수요가 처리량의 2배
+    price_step_up: float = 0.05               # 처리 한도에 막히고 수요가 넉넉하면 하루 +5%
+    price_step_down: float = 0.03             # 수요에 막히고 처리 능력이 남으면 하루 −3%
+    price_band: float = 0.15                  # 수요가 처리 한도의 ±15% 안이면 그대로
+    price_min_mul: float = 1.0                # 기준가 아래로는 내리지 않는다(게임 안내: 이익이 큰 값은 보통 기준가보다 위)
+    price_max_mul: float = 1.8
     shop_crew_target: int | None = None       # None = 그 규모 최대
     shop_wage_level: float = 1.0
-    min_shop_distance: int = 13               # 마트 손님 반경 6 → 내 가게끼리 손님을 안 나누는 거리
-    max_shops: int = 4
+    min_shop_distance: int = 7                # 편의점 손님 반경 3 × 2 + 1 — 내 가게끼리 손님을 안 나누는 거리
+    max_shops: int = 12
     min_net_30d_to_expand: float = 0.0
     shop_cap_limited_ratio: float = 0.5       # 품목의 절반 이상이 처리 한도에 막히면 인원을 최대로
     clinic_wage_while_hiring: float = 1.3     # 실측: 1.1 은 약 5일에 1명, 1.3 은 약 10일에 3명

@@ -20,7 +20,11 @@ def snap(cash=30_000_000, ap=10, buildings=()):
     return Snapshot(season_id=2, day_index=0, company_id=7, cash=cash, ap_left=ap, buildings=tuple(buildings))
 
 
-FAST = replace(DEFAULT, est_shop_net_per_month=200_000)   # 회수 0.2 × 4백만 ÷ 20만 = 4개월
+# 알고리즘 검사는 기본값이 바뀌어도 흔들리지 않게 마트 기준 플레이북을 명시한다
+PB = replace(DEFAULT, shop_kind="mart", shop_cost=4_000_000, est_shop_net_per_month=60_000, min_shop_distance=13,
+             max_land_price=600_000, max_shops=4,
+             shop_items=("cereal", "cooking_oil", "cola", "cookie", "chips", "detergent"))
+FAST = replace(PB, est_shop_net_per_month=200_000)   # 회수 0.2 × 4백만 ÷ 20만 = 4개월
 
 
 def test_block_center():
@@ -28,7 +32,7 @@ def test_block_center():
 
 
 def test_block_options_ranked_by_flow_skip_near_shops_and_end_with_hold():
-    opts = block_options(fixture("map_overview.json"), [MART], DEFAULT, skip={"C5"})
+    opts = block_options(fixture("map_overview.json"), [MART], PB, skip={"C5"})
     # D3(거리 4) · D4(거리 10)는 내 마트와 13칸 안이라 제외, B1 은 유동 0, C5 는 이미 본 블록
     assert [o.id for o in opts] == ["survey:D5", "survey:E5", "survey:A1", "hold"]
     d5 = opts[0]
@@ -38,13 +42,13 @@ def test_block_options_ranked_by_flow_skip_near_shops_and_end_with_hold():
 
 
 def test_block_options_without_shops_has_no_distance():
-    opts = block_options(fixture("map_overview.json"), [], DEFAULT, n=2)
+    opts = block_options(fixture("map_overview.json"), [], PB, n=2)
     assert [o.id for o in opts] == ["survey:D5", "survey:C5", "hold"]
     assert opts[0].data["내 상점까지"] is None
 
 
 def test_cell_options_flow_under_price_cap_with_npc_premium():
-    opts = cell_options(fixture("survey.json"), [MART, (61, 45)], DEFAULT)
+    opts = cell_options(fixture("survey.json"), [MART, (61, 45)], PB)
     # road · owned 제외, (43,30) npc 200 → 75만 > 60만 제외, (49,39) 는 (61,45) 상점과 거리 12
     assert [o.id for o in opts] == ["buy:42,30", "buy:47,38", "buy:41,30", "hold"]
     npc = opts[0]
@@ -57,25 +61,25 @@ def test_cell_options_flow_under_price_cap_with_npc_premium():
 
 
 def test_cell_options_only_hold_when_all_too_expensive():
-    opts = cell_options(fixture("survey.json"), [MART], replace(DEFAULT, max_land_price=100_000))
+    opts = cell_options(fixture("survey.json"), [MART], replace(PB, max_land_price=100_000))
     assert [o.id for o in opts] == ["hold"]
 
 
 def test_shop_config_prices_from_retail_base():
-    cfg = shop_config(1797, fixture("catalog.json"), 23, DEFAULT)
+    cfg = shop_config(1797, fixture("catalog.json"), 23, replace(PB, shop_price_mul=1.05))
     assert cfg == {"buildingId": 1797,
                    "items": [{"item": "cereal", "price": 8.4}, {"item": "cola", "price": 3.6}, {"item": "chips", "price": 1.41}],
                    "autoBuy": True, "crewTarget": 23, "wageLevel": 1.0}
-    assert shop_config(1, fixture("catalog.json"), 3, replace(DEFAULT, shop_crew_target=2))["crewTarget"] == 2
+    assert shop_config(1, fixture("catalog.json"), 3, replace(PB, shop_crew_target=2))["crewTarget"] == 2
 
 
 def test_shop_config_raises_when_no_item_in_catalog():
     with pytest.raises(ValueError):
-        shop_config(1, {"items": [{"key": "iron", "basePrice": 100}]}, 3, DEFAULT)
+        shop_config(1, {"items": [{"key": "iron", "basePrice": 100}]}, 3, PB)
 
 
 def test_payback_months():
-    assert payback_months(DEFAULT) == pytest.approx(13.333, abs=0.001)
+    assert payback_months(PB) == pytest.approx(13.333, abs=0.001)
     assert payback_months(FAST) == pytest.approx(4.0)
 
 
@@ -89,9 +93,15 @@ def test_may_expand_false_below_reserve():
     assert not ok and "현금" in why
 
 
-def test_may_expand_false_while_ramping():
-    ok, why = may_expand(snap(buildings=[building(ramp_days_left=10)]), {MART: 50_000}, FAST, horizon_days=210)
-    assert not ok and "가동 초기" in why
+def test_may_expand_allows_ramping_shop_when_net_positive():
+    # 실험 5 · 6: 값을 맞춘 가게는 가동 초기에도 흑자 — 가동 초기 대신 30일 순이익이 관문이다
+    ok, why = may_expand(snap(buildings=[building(ramp_days_left=10)]), {MART: 5_000}, FAST, horizon_days=210)
+    assert ok, why
+
+
+def test_may_expand_false_while_new_shop_losing():
+    ok, why = may_expand(snap(buildings=[building(ramp_days_left=29)]), {MART: -300}, FAST, horizon_days=210)
+    assert not ok and "순이익" in why
 
 
 def test_may_expand_false_when_ap_short():
@@ -111,5 +121,12 @@ def test_may_expand_false_at_max_shops():
 
 
 def test_may_expand_false_when_payback_exceeds_horizon():
-    ok, why = may_expand(snap(), {}, DEFAULT, horizon_days=210)
+    ok, why = may_expand(snap(), {}, PB, horizon_days=210)
     assert not ok and "회수" in why
+
+
+def test_default_playbook_is_convenience_from_experiments():
+    # 실험 5 · 6(log/2026-12-17.md): 편의점 회수 약 3개월 < 마트 약 9개월
+    assert DEFAULT.shop_kind == "convenience" and DEFAULT.shop_cost == 300_000
+    assert DEFAULT.min_shop_distance == 7 and len(DEFAULT.shop_items) <= 4
+    assert payback_months(DEFAULT) <= 4

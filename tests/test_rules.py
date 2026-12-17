@@ -73,3 +73,50 @@ def test_upkeep_option_data_carries_evidence_numbers():
     assert (shop["처리 한도에 막힌 품목"], shop["품목 수"], shop["직원 목표"], shop["직원 최대"]) == (6, 6, 5, 23)
     clinic = opts["wage:1787"].data
     assert (clinic["어제 놓친 환자"], clinic["의사 현재"], clinic["의사 목표"], clinic["임금 수준"]) == (533, 4, 5, 1.1)
+
+
+BASE = {"cereal": 8.0, "cooking_oil": 7.0, "cola": 3.43, "cookie": 7.0, "chips": 1.34, "detergent": 13.0}
+
+
+def test_price_option_raises_cap_limited_items():
+    o = by_id(upkeep_options(snap(), DEFAULT, BASE))["price:1797"]
+    items = {i["item"]: i["price"] for i in o.action.args["items"]}
+    assert o.action.tool == "configure_building" and o.action.args["buildingId"] == 1797
+    assert items["cola"] == round(3.6 * (1 + DEFAULT.price_step_up), 2)      # 수요 4,762 ≫ 처리 한도 261
+    assert len(items) == 6 and (o.action.ap, o.action.cost) == (0, 0)
+    assert "콜라" in o.summary or "cola" in o.summary
+    assert o.data["품목"]["cola"]["수요"] == 4762 and o.data["품목"]["cola"]["처리 한도"] == 261
+
+
+def test_price_option_lowers_demand_limited_items_with_slack():
+    def slack(eco):
+        for st in eco["reports"]["daily"]["shopStats"]["25,31"].values():
+            st.update(limitedBy="demand", demand=st["cap"] // 2, sold=st["cap"] // 2)
+        for it in eco["buildings"][1]["items"]:
+            it["price"] = round(BASE[it["item"]] * 1.5, 2)
+    items = {i["item"]: i["price"] for i in by_id(upkeep_options(snap(slack), DEFAULT, BASE))["price:1797"].action.args["items"]}
+    assert items["cola"] == round(round(3.43 * 1.5, 2) * (1 - DEFAULT.price_step_down), 2)
+
+
+def test_no_price_option_when_demand_matches_capacity():
+    def balanced(eco):
+        for st in eco["reports"]["daily"]["shopStats"]["25,31"].values():
+            st.update(demand=int(st["cap"] * 1.05))
+    assert "price:1797" not in by_id(upkeep_options(snap(balanced), DEFAULT, BASE))
+
+
+def test_price_option_clamped_to_bounds():
+    def at_max(eco):
+        for it in eco["buildings"][1]["items"]:
+            it["price"] = round(BASE[it["item"]] * DEFAULT.price_max_mul, 2)
+    assert "price:1797" not in by_id(upkeep_options(snap(at_max), DEFAULT, BASE))
+    def low(eco):
+        for st in eco["reports"]["daily"]["shopStats"]["25,31"].values():
+            st.update(limitedBy="demand", demand=1, sold=1)
+        for it in eco["buildings"][1]["items"]:
+            it["price"] = round(BASE[it["item"]] * DEFAULT.price_min_mul, 2)
+    assert "price:1797" not in by_id(upkeep_options(snap(low), DEFAULT, BASE))
+
+
+def test_no_price_option_without_retail_base():
+    assert "price:1797" not in by_id(upkeep_options(snap(), DEFAULT))

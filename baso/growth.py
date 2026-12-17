@@ -38,17 +38,13 @@ def may_expand(s: Snapshot, net_30d: Mapping[tuple[int, int], float], pb: Playbo
     shops = s.shops()
     if len(shops) >= pb.max_shops:
         return False, f"상점 수 {len(shops)} ≥ 상한 {pb.max_shops}"
-    ramping = [b for b in s.buildings if b.ramp_days_left > 0]
-    if ramping:
-        b = ramping[0]
-        return False, f"가동 초기인 건물이 있다({b.x},{b.y} 남은 {b.ramp_days_left}일) — 효과를 보고 넓힌다"
     need = pb.shop_cost + pb.max_land_price
     if s.cash - need < pb.cash_reserve:
         return False, f"현금 {s.cash:,.0f} − 확장비 {need:,.0f} < 예비금 {pb.cash_reserve:,.0f}"
     need_ap = AP_SURVEY + AP_BUY + AP_BUILD
     if s.ap_left < need_ap:
         return False, f"행동력 {s.ap_left} < {need_ap}(조사 · 매입 · 건설을 같은 날 끝내야 빈 땅 재산세가 안 붙는다)"
-    if s.buildings:
+    if s.buildings:  # 가동 초기 대신 이 관문 — 새 가게가 적자면 다음 확장을 멈춘다
         total = sum(net_30d.values())
         if total < pb.min_net_30d_to_expand:
             return False, f"기존 시설 30일 순이익 합 {total:,.0f} < {pb.min_net_30d_to_expand:,.0f}"

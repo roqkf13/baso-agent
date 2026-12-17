@@ -160,6 +160,18 @@ class _Tick:
             self._configure_new(s)
         return status, s
 
+    def retail_base(self, s: Snapshot) -> dict[str, float] | None:
+        """가격 조정의 상 · 하한에 쓰는 소매 기준가 — 이번 실행에서 한 번 읽는다. 못 읽으면 가격 선택지 없이 간다."""
+        if not any(b.item_count for b in s.shops()):
+            return None
+        if "catalog" not in self.memo:
+            try:
+                self.memo["catalog"] = self.client.call("get_catalog")
+            except (ServerUnavailable, ToolError) as e:
+                self.log.write("note", text=f"카탈로그를 못 읽어 이번엔 값 조정을 건너뛴다 — {e}")
+                return None
+        return {i["key"]: i["retailBase"] for i in self.memo["catalog"].get("items") or [] if i.get("retailBase")}
+
     def _configure_new(self, s: Snapshot) -> None:
         for b in s.shops():
             if b.item_count == 0:
@@ -200,7 +212,7 @@ def tick(client, decider: Decider | None, pb: Playbook, log: DecisionLog, *, hor
     horizon = horizon_days if horizon_days is not None else int(status["season"].get("fullDaysLeft") or 0)
     net = net_30d_from(client.call("get_facility_finance", {"period": "30d"}))
     # 5. 유지 — 하이쿠가 여럿 고른다
-    upkeep = upkeep_options(s, pb)
+    upkeep = upkeep_options(s, pb, t.retail_base(s))
     if upkeep:
         d = t.choose("유지", t.situation(status, s, net, horizon), upkeep, "any")
         for o in upkeep:

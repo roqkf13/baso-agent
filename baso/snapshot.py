@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-from baso.model import Building, Snapshot
+from baso.model import Building, ItemStat, Snapshot
 
 _MISSED = re.compile(r"\((\d+), (\d+)\) 의원: .*?환자 (\d+)명을 놓침")
 
@@ -34,6 +34,11 @@ def snapshot_from(status: dict, economy: dict | None) -> Snapshot:
             cap_limited_items=sum(1 for st in shop.values() if st.get("limitedBy") == "cap"),
             missed_patients=missed.get(xy, 0),
             ramp_days_left=int((b.get("ramp") or {}).get("daysLeft") or 0),
+            items=tuple(
+                ItemStat(i["item"], float(i.get("price") or 0), int((shop.get(i["item"]) or {}).get("demand") or 0),
+                         int((shop.get(i["item"]) or {}).get("cap") or 0), int((shop.get(i["item"]) or {}).get("sold") or 0),
+                         (shop.get(i["item"]) or {}).get("limitedBy") or "")
+                for i in b.get("items") or []),
         ))
     return Snapshot(
         season_id=status["season"]["id"],
