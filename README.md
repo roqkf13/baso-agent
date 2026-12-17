@@ -33,6 +33,9 @@ python baso_call.py survey_block '{"block":"E5"}' out.json   # 결과를 파일�
 - **누가 무엇을 하나:** 코드가 게임 상태를 읽어 선택지(근거 수치 포함)를 만들고, **하이쿠(`claude-haiku-5-5`)가 그중에서 고르고 이유를 남긴다.**
   실행은 코드가 하고, 게임을 바꾸는 도구는 다섯 개(`create_company` · `survey_block` · `buy_land` · `build` · `configure_building`)만 부른다.
   예비 현금 · 회수 기간(짓는 순간 빠지는 건설비 20% 를 남은 기간 안에 되찾는가) 같은 안전 한도는 코드가 먼저 걸러서, 넘는 선택지는 하이쿠에게 가지 않는다.
+- **무엇을 하나:** 편의점(소형, $30만)을 내 가게끼리 손님이 겹치지 않게(7칸 이상) 늘리고, 날마다 품목별 값을 「수요 ≈ 처리 한도」 쪽으로
+  맞춘다(처리 한도에 막히고 수요가 넉넉하면 +5%, 처리 능력이 남으면 −3%, 기준가의 1.0~1.8배 안). 근거는 시험판 실험 3~7([log/2026-12-17.md](log/2026-12-17.md) 「플레이북 결정」).
+- **토큰을 아끼는 장치:** 물을 것이 관망뿐이면 묻지 않고, 하이쿠가 거절한 같은 질문은 5게임일 동안 다시 묻지 않는다. 결정 한 번 약 $0.0005~0.001.
 - **언제 도나:** `.github/workflows/agent.yml` 이 매시 17분에 50분씩 돈다. [`baso/playbook.py`](baso/playbook.py) 의 시간 창 안에서만 게임을 바꾼다 —
   리허설(~12/18 18:00 KST, `BASO_TOKEN_REHEARSAL`) · 본대회(12/19 10:00~17:00 KST, `BASO_TOKEN_MAIN`). 창 밖이면 곧바로 끝난다.
 - **필요한 저장소 Secrets:** `BASO_TOKEN_REHEARSAL` · `BASO_TOKEN_MAIN`(평가용 토큰), `CLAUDE_API_KEY`(없으면 하이쿠 대신 규칙 기본값으로 고른다).
@@ -49,14 +52,17 @@ python baso_call.py survey_block '{"block":"E5"}' out.json   # 결과를 파일�
 
 | kind | 내용 |
 |---|---|
-| `start` · `end` | 실행 설정 · 틱 수 · 하이쿠 호출 수 · 입력/출력 토큰 · 추정 비용 |
+| `start` · `end` | 실행 설정 · 틱 수 · 하이쿠 호출 수 · 물은 결정 수(`llm_asked`) · 그중 실패해 규칙으로 간 수(`llm_failed`) · 입력/출력 토큰 · 추정 비용 · 종료 코드 |
 | `check` | 확장 허가 여부와 걸린 조건(수치) |
 | `decision` | `data`(본 상황) · `options`(검토한 선택지) · `chosen` · `reasons` · `rejected` · `observation` · `source`(`haiku` 또는 `rule: <이유>`) · `usage`(토큰) |
 | `action` | 부른 도구 · 인자 · 결과 또는 오류 |
 | `tick` | 하루 끝의 날짜 · 현금 · 행동력 · 한 일 수 · 토큰 |
+| `note` · `error` | 규칙이 건너뛴 일(빈 땅을 못 지음 · 같은 질문 쉼 등) · 서버 오류 |
+
+모든 기록에 `scope`(리허설 · 본대회 · 직접)가 붙는다 — 창마다 회사가 다르니 나눠 읽는다. 하이쿠가 한 번이라도 실패하면 작업 화면에 경고가 뜨고, 전부 실패하면 그 실행이 실패로 끝난다(메일).
 
 ```bash
-jq -c 'select(.kind=="decision") | {point, chosen, source, reasons}' log/auto/*.jsonl
+jq -c 'select(.kind=="decision" and .scope=="본대회") | {point, chosen, source, reasons}' log/auto/*.jsonl
 ```
 
 ## GitHub Actions — 연결 확인
