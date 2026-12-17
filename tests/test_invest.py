@@ -139,6 +139,21 @@ def test_scout_does_not_resurvey_a_facility_it_just_surveyed():
     assert "scout:20,24" in [o.id for o in later]                                               # 실적이 쌓였을 때쯤 다시
 
 
+def test_fruit_measure_is_turned_into_a_yearly_average_and_offseason_window_is_dropped():
+    from baso.invest import samples
+    from tests.test_produce import SEASONAL
+    grape = {"day": 281, "x": 36, "y": 60, "type": "orchard", "size": "medium", "recipe": "grape", "company": "남",
+             "revenue": 843_511, "profit": 770_987, "crew": 8, "daysWithData": 30, "asOfDay": 281}
+    off = grape | {"x": 37, "revenue": 0, "profit": -59_437, "asOfDay": 200, "day": 200}
+    smp = samples(Spec("orchard", "", "medium", "grape"), snap(), {}, [grape, off], 20, catalog=SEASONAL)
+    assert len(smp) == 1                                                        # 수확이 없던 30일은 연평균을 모른다
+    w = 18 * 7 / 30
+    assert smp[0]["30일 순이익"] == round(770_987 - 843_511 + 843_511 / w)      # 매출만 수확 배율로 나눈다(근사)
+    assert smp[0]["실제 30일 순이익"] == 770_987 and smp[0]["수확 배율(그 30일 평균)"] == round(w, 2)
+    plain = samples(Spec("orchard", "", "medium", "grape"), snap(), {}, [grape], 20)
+    assert plain[0]["30일 순이익"] == 770_987                                    # 카탈로그가 없으면 그대로
+
+
 def test_measure_from_survey_result():
     res = {"x": 20, "y": 24, "type": "plastic_surgery", "company": "새벽풍차공방", "companyId": 50, "size": "large",
            "asOfDay": 165, "revenue": 1339897, "profit": 388863, "daysWithData": 30, "crew": 13, "note": "…"}

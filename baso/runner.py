@@ -614,7 +614,7 @@ def _grow(t: _Tick, status: dict, s: Snapshot, net: dict, horizon: int) -> None:
         t.log.write("check", what="확장 허가", ok=False, why="규칙(get_rules)을 못 읽어 건설비를 모른다")
         return
     medical = _read(t, "medical", "get_medical_market")
-    options, excluded = invest_options(specs, rules, s, net, measures, t.pb, horizon, medical, econ, ap)
+    options, excluded = invest_options(specs, rules, s, net, measures, t.pb, horizon, medical, econ, ap, t.memo.get("catalog"))
     options = options[:-1] + _loan_options(t, s, net, horizon, specs, rules, measures, medical, econ, ap, options) + options[-1:]
     if len(options) == 1:   # 관망만
         t.log.write("check", what="확장 허가", ok=False, why=f"투자할 수 있는 후보가 없다 — {excluded}")
@@ -656,7 +656,7 @@ def _loan_options(t: _Tick, s: Snapshot, net: dict, horizon: int, specs: list[Sp
         return []
     have = {o.id for o in options}
     richer = replace(s, cash=s.cash + t.pb.loan_step)
-    more, _ = invest_options(specs, rules, richer, net, measures, t.pb, horizon, medical, econ, ap)
+    more, _ = invest_options(specs, rules, richer, net, measures, t.pb, horizon, medical, econ, ap, t.memo.get("catalog"))
     blocked = [o for o in more if o.action is not None and o.id not in have and o.data.get("근거 종류") == "실측"]
     if not blocked:   # 못 짓는 실측 후보가 없으면 빚 이야기를 꺼내지 않는다(회사 보고도 안 읽는다)
         return []

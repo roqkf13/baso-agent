@@ -5,7 +5,7 @@ import pytest
 from baso.model import Spec
 from baso.playbook import DEFAULT
 from baso.produce import (block_name, blocks_near_gates, economics, free_recipes, land_options, parse_io,
-                          production_config, production_specs)
+                          production_config, production_specs, season_mul)
 
 PB = replace(DEFAULT, production_types=("farm", "ranch"), production_sizes=("large",), production_top_n=2,
              max_rural_land_price=300_000, land_slack=2.0)
@@ -61,7 +61,8 @@ def test_economics_counts_revenue_inputs_opex_and_payroll():
 def test_economics_none_when_a_price_or_crew_is_unknown():
     assert economics(Spec("ranch", "", "large", "poultry"), RULES, CATALOG, {"items": [item("chicken", 7)]},
                      LABOR, PB) is None
-    assert economics(Spec("ranch", "", "medium", "poultry"), RULES, CATALOG, MARKET, LABOR, PB) is None   # 중형 인원 실측 없음
+    no_crew = replace(PB, production_crew=(("large", 30),))
+    assert economics(Spec("ranch", "", "medium", "poultry"), RULES, CATALOG, MARKET, LABOR, no_crew) is None   # 인원을 모른다
 
 
 def test_economics_shows_trend_and_shortage():
@@ -133,3 +134,28 @@ def test_orchard_estimate_warns_about_harvest_months():
     e = economics(Spec("orchard", "", "large", "peach"), rules, catalog, market, LABOR, PB)
     assert "수확 달" in e["주의"]
     assert "수확 달" not in economics(Spec("ranch", "", "large", "poultry"), RULES, CATALOG, MARKET, LABOR, PB)["주의"]
+
+
+def test_production_specs_open_other_sizes_the_strategy_or_a_measure_points_to():
+    # 실제 회사(2026-12-17): 조사에서 중형 포도 과수원이 월 순이익 $77만을 냈는데, 후보는 대형만 만들어 하이쿠가 전략에
+    # 「중형」을 적어도 지을 수 없었다 — keep 이 가리키는 규모는 후보로 연다
+    specs, econ = production_specs(RULES, CATALOG, MARKET, LABOR, replace(PB, production_top_n=1),
+                                   keep=("ranch:medium:poultry", "shop:convenience:small", "ranch:huge:poultry"))
+    assert "ranch:medium:poultry" in [s.key for s in specs] and "ranch:medium:poultry" in econ
+    assert "ranch:huge:poultry" not in econ                                  # 규칙에 없는 규모는 못 연다
+    assert "중형" in econ["ranch:medium:poultry"]["계산"] or "medium" in econ["ranch:medium:poultry"]["계산"]
+
+
+SEASONAL = {"items": [{"key": "grape", "seasonOutput": [0, 0, 0, 0, 0, 0, 0, 5, 7, 0, 0, 0]},
+                      {"key": "lettuce", "seasonOutput": [1] * 12}, {"key": "chicken"}],
+            "recipes": [{"key": "grape", "facility": "orchard", "out": "grape×100"},
+                        {"key": "lettuce", "facility": "farm", "out": "lettuce×10"},
+                        {"key": "poultry", "facility": "ranch", "out": "chicken×550+egg×300"}]}
+
+
+def test_season_mul_is_the_harvest_multiplier_averaged_over_the_30_days():
+    # 게임 하루 = 30일 한 달, dayIndex 0 = 1월 1일(get_status 의 gameDate: dayIndex 282 = 10월 13일)
+    assert season_mul(SEASONAL, "grape", 281) == pytest.approx(18 * 7 / 30)   # 9월 18일(×7) + 10월 12일(×0)
+    assert season_mul(SEASONAL, "grape", 200) == 0                             # 7월 — 산출 없음
+    assert season_mul(SEASONAL, "lettuce", 281) == 1
+    assert season_mul(SEASONAL, "poultry", 281) is None                        # 철 없는 품목

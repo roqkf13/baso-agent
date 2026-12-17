@@ -43,7 +43,8 @@ class Playbook:
     # 설비 라인을 따로 사야 하는 품목(온실 · 돼지 · 소 · 양식)은 코드가 라인 설치를 몰라 뺀다(produce.free_recipes).
     production_types: tuple[str, ...] = ("farm", "orchard", "ranch")
     production_sizes: tuple[str, ...] = ("large",)   # 상위 회사가 짓는 규모 · 인원 실측(30명)이 있는 규모
-    production_crew: tuple[tuple[str, int], ...] = (("large", 30),)   # 남의 대형 농장 · 목장 조사 실측(게임 252일)
+    production_crew: tuple[tuple[str, int], ...] = (("large", 30), ("medium", 12), ("small", 3))   # 대형: 남의 농장 · 목장 조사 실측(252일).
+    # 중형 · 소형은 어림(조사: 중형 과수원 8 · 중형 농장 21, 소형 목장 · 농장 3) — 하이쿠가 전략 · 실측으로 그 규모를 가리킬 때만 쓴다
     production_top_n: int = 6                # 투자 후보로 보일 1차 생산 품목 수(시세 추정 수익률 순) — 후보가 많으면 하이쿠 입력만 커진다
     production_wage_level: float = 1.0       # 1차 산업은 실업률 2.5% · 미충원 0 — 웃돈 없이 채용된다
     max_same_recipe: int = 3                 # 같은 품목 시설 상한 — NPC 가 받아 주는 양에 상한이 있고 많이 팔수록 값이 눌린다

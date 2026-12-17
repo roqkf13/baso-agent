@@ -48,6 +48,19 @@ def production_cost(rules: Mapping, spec: Spec) -> float | None:
     return float(base) * float(mul) if base is not None and mul is not None else None
 
 
+def season_mul(catalog: Mapping, recipe: str, end_day: int, days: int = 30) -> float | None:
+    """그 생산품의 산출 배율(카탈로그 seasonOutput, 달마다 — 1년 평균 1)을 end_day 까지 days 일 동안 평균낸 값.
+    철 없는 품목이면 None. 게임 한 달 = 30일, dayIndex 0 = 1월 1일."""
+    recipe_row = next((r for r in catalog.get("recipes") or [] if r.get("key") == recipe), None)
+    keys = list(parse_io(recipe_row.get("out", "")).keys()) if recipe_row else []
+    items = {i.get("key"): i for i in catalog.get("items") or []}
+    so = next((items[k]["seasonOutput"] for k in [recipe] + keys
+               if k in items and len(items[k].get("seasonOutput") or []) == 12), None)
+    if so is None:
+        return None
+    return sum(float(so[(d // 30) % 12]) for d in range(end_day - days + 1, end_day + 1)) / days
+
+
 def economics(spec: Spec, rules: Mapping, catalog: Mapping, market: Mapping, labor: Mapping,
               pb: Playbook) -> dict | None:
     """대형 기준 월 순이익 추정(가동 초기가 끝난 뒤). 모르는 값이 있으면 None — 지어내지 않는다."""
@@ -88,7 +101,8 @@ def economics(spec: Spec, rules: Mapping, catalog: Mapping, market: Mapping, lab
             "월 매출 추정": round(30 * revenue), "월 투입비 추정(전기 등)": round(30 * inputs),
             "월 운영비": round(opex), "월 인건비 추정": round(payroll), "월 순이익 추정": round(net),
             "건설비": round(cost), "월 수익률 추정": round(net / cost, 4),
-            "계산": f"인원 {crew}명(남의 대형 시설 조사 실측) × 1차 산업 월급 ${float(wage):,.0f}, 하루 배치 {per_day:g}, "
+            "계산": f"인원 {crew}명({'남의 대형 시설 조사 실측' if spec.size == 'large' else spec.size + ' 규모 어림'}) × "
+                    f"1차 산업 월급 ${float(wage):,.0f}, 하루 배치 {per_day:g}, "
                     "산출 전부를 오늘 현물 매도가로 판다고 봤다",
             "주의": "NPC 가 하루에 받아 주는 양에 상한이 있고 많이 팔수록 값이 눌린다 — 같은 품목을 여러 곳에서 만들면 덜 번다. "
                     "가동 초기(대형 약 3개월)는 효율 0.6 에서 시작하고 운영비가 1.5배다"
@@ -101,8 +115,11 @@ def production_specs(rules: Mapping, catalog: Mapping, market: Mapping, labor: M
                      keep: Sequence[str] = ()) -> tuple[list[Spec], dict[str, dict]]:
     """투자 후보로 보일 1차 생산 명세와 그 경제성. 추정 수익률 상위 production_top_n 개 + keep(전략의 우선 업종 · 실측이 있는 것)."""
     rows: list[tuple[float, Spec, dict]] = []
+    # 기본은 production_sizes, 그리고 전략 · 실측 · 내 시설이 가리키는 다른 규모(규칙에 있는 것만) — 하이쿠가 찾은 규모를 지을 수 있게
+    extra = {(k.split(":")[0], k.split(":")[1]) for k in keep if k.count(":") == 2}
     for t, recipes in free_recipes(rules, catalog, pb.production_types).items():
-        for size in pb.production_sizes:
+        sizes = list(pb.production_sizes) + sorted({z for tt, z in extra if tt == t} - set(pb.production_sizes))
+        for size in sizes:
             for r in recipes:
                 sp = Spec(t, "", size, r)
                 e = economics(sp, rules, catalog, market, labor, pb)

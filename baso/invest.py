@@ -10,7 +10,7 @@ from typing import Mapping, Sequence
 
 from baso.model import HOLD, Action, Option, Snapshot, Spec
 from baso.playbook import Playbook
-from baso.produce import PRODUCTION, production_cost
+from baso.produce import PRODUCTION, production_cost, season_mul
 
 AP_SCOUT = 2
 AP_INVEST = 9                 # 같은 날 블록 조사 3 + 매입 2 + 건설 4
@@ -64,7 +64,7 @@ def _size_mul(rules: Mapping, spec: Spec) -> dict | None:
 
 
 def samples(spec: Spec, s: Snapshot, net_30d: Mapping[tuple[int, int], float], measures: Sequence[dict],
-            min_days: int) -> list[dict]:
+            min_days: int, catalog: Mapping | None = None) -> list[dict]:
     """이 종류 · 규모(1차 생산은 생산품까지)의 실측. 우리 것은 가동 초기가 끝난 시설만(며칠치 숫자는 실적이 아니다)."""
     out = []
     for b in s.buildings:
@@ -77,8 +77,18 @@ def samples(spec: Spec, s: Snapshot, net_30d: Mapping[tuple[int, int], float], m
         for m in measures:
             if (m.get("type") == spec.type and m.get("size") == spec.size and (m.get("daysWithData") or 0) >= min_days
                     and (not spec.recipe or m.get("recipe") == spec.recipe)):
-                out.append({"출처": m.get("company"), "위치": [m.get("x"), m.get("y")], "30일 순이익": m.get("profit"),
-                            "30일 매출": m.get("revenue"), "인원": m.get("crew"), "조사한 날": m.get("asOfDay")})
+                row = {"출처": m.get("company"), "위치": [m.get("x"), m.get("y")], "30일 순이익": m.get("profit"),
+                       "30일 매출": m.get("revenue"), "인원": m.get("crew"), "조사한 날": m.get("asOfDay")}
+                end = m.get("asOfDay") if isinstance(m.get("asOfDay"), int) else m.get("day")
+                w = season_mul(catalog, spec.recipe, end) if catalog and spec.recipe and isinstance(end, int) else None
+                if w is not None and w != 1:
+                    if w < 0.05:   # 수확이 없던 30일 — 매출 0 이라 1년 평균을 알 수 없다
+                        continue
+                    rev, prof = float(m.get("revenue") or 0), float(m.get("profit") or 0)
+                    row.update({"30일 순이익": round(prof - rev + rev / w), "실제 30일 순이익": m.get("profit"),
+                                "수확 배율(그 30일 평균)": round(w, 2),
+                                "환산": "과일 · 채소는 수확 달에 산출이 몰린다 — 매출을 그 30일의 수확 배율로 나눠 1년 평균으로 어림했다"})
+                out.append(row)
     return out
 
 
@@ -104,7 +114,7 @@ def ap_needed(spec: Spec) -> int:
 def invest_options(specs: Sequence[Spec], rules: Mapping, s: Snapshot, net_30d: Mapping[tuple[int, int], float],
                    measures: Sequence[dict], pb: Playbook, horizon_days: int,
                    market: Mapping | None = None, econ: Mapping[str, dict] | None = None,
-                   ap: int | None = None) -> tuple[list[Option], dict[str, str]]:
+                   ap: int | None = None, catalog: Mapping | None = None) -> tuple[list[Option], dict[str, str]]:
     """후보(실측 월 수익률 높은 순 → 시세 추정 수익률 순 → 근거 없음 → 적자) + 관망, 그리고 코드가 뺀 후보와 이유.
     코드가 빼는 것은 안전 한도뿐이다: 예비금 · 한 번 투자 상한 · 상점 수 상한 · 같은 종류 의료 시설이 최소 인원 미달 ·
     같은 품목 1차 생산 상한 · 행동력 · 회수 기간 > 남은 기간. econ 은 1차 생산의 시세 계산(produce.economics, 키 = spec.key)."""
@@ -140,7 +150,7 @@ def invest_options(specs: Sequence[Spec], rules: Mapping, s: Snapshot, net_30d: 
             excluded[sp.key] = (f"건설비 ${cost:,.0f} + 땅 상한 ${land:,.0f} > 예비금 뺀 현금 "
                                 f"${free:,.0f}의 {pb.invest_max_cash_share:.0%}")
             continue
-        smp = samples(sp, s, net_30d, measures, pb.measure_min_days)
+        smp = samples(sp, s, net_30d, measures, pb.measure_min_days, catalog)
         guess = econ.get(sp.key)
         est = statistics.median(x["30일 순이익"] for x in smp) if smp else None
         basis = "실측" if est is not None else None
@@ -153,7 +163,7 @@ def invest_options(specs: Sequence[Spec], rules: Mapping, s: Snapshot, net_30d: 
         others = {}
         for z in SIZES:
             if z != sp.size:
-                o = samples(Spec(sp.type, sp.kind, z), s, net_30d, measures, pb.measure_min_days)
+                o = samples(Spec(sp.type, sp.kind, z, sp.recipe), s, net_30d, measures, pb.measure_min_days, catalog)
                 if o:
                     others[z] = {"월 순이익 중앙값": statistics.median(x["30일 순이익"] for x in o), "표본": len(o)}
         name = spec_name(rules, sp)
