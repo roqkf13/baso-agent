@@ -1,0 +1,10 @@
+{"t": "2026-12-17T06:23:46+00:00", "kind": "start", "scope": "리허설", "window": "리허설(~12-18 09:00 UTC)", "dry_run": true, "once": false, "minutes": 5.0, "decider": "claude-haiku-5-5", "shop": "convenience small"}
+{"t": "2026-12-17T06:23:47+00:00", "kind": "action", "scope": "리허설", "tool": "create_company", "args": {}, "dry_run": true}
+{"t": "2026-12-17T06:23:47+00:00", "kind": "tick", "scope": "리허설", "day": 102, "cash": 0, "ap": 0, "acted": 1, "llm_calls": 0}
+{"t": "2026-12-17T06:25:43+00:00", "kind": "action", "scope": "리허설", "tool": "create_company", "args": {}, "dry_run": true}
+{"t": "2026-12-17T06:25:43+00:00", "kind": "tick", "scope": "리허설", "day": 103, "cash": 0, "ap": 0, "acted": 1, "llm_calls": 0}
+{"t": "2026-12-17T06:27:43+00:00", "kind": "action", "scope": "리허설", "tool": "create_company", "args": {}, "dry_run": true}
+{"t": "2026-12-17T06:27:43+00:00", "kind": "tick", "scope": "리허설", "day": 104, "cash": 0, "ap": 0, "acted": 1, "llm_calls": 0}
+{"t": "2026-12-17T06:29:42+00:00", "kind": "action", "scope": "리허설", "tool": "create_company", "args": {}, "dry_run": true}
+{"t": "2026-12-17T06:29:42+00:00", "kind": "tick", "scope": "리허설", "day": 105, "cash": 0, "ap": 0, "acted": 1, "llm_calls": 0}
+{"t": "2026-12-17T06:29:42+00:00", "kind": "end", "scope": "리허설", "ticks": 4, "llm_calls": 0, "llm_asked": 0, "llm_failed": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0, "exit_code": 0}
