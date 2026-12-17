@@ -406,8 +406,10 @@ def test_entry_resolves_token_scope_and_file():
 
 def test_situation_shows_same_format_shop_profit(tmp_path):
     # 실제 회사 시험(2026-12-17): 하이쿠가 「새 가게 추정은 실측이 없다」며 관망 — 내 편의점 +18,389 가 있는데도
+    eco = fixture("economy.json")
+    eco["buildings"][1]["ramp"]["daysLeft"] = 0      # 가동 초기가 끝난 가게만 실측으로 친다
     client = FakeClient({
-        "get_status": status(), "get_economy": fixture("economy.json"),
+        "get_status": status(), "get_economy": eco,
         "get_world": world(land=[(25, 31), (44, 48)], built=[(25, 31), (44, 48)]),
         "get_facility_finance": {"facilities": [{"x": 25, "y": 31, "periodProfit": 5000},
                                                 {"x": 44, "y": 48, "periodProfit": -39000}]},
@@ -416,3 +418,24 @@ def test_situation_shows_same_format_shop_profit(tmp_path):
     decider = FakeDecider([(), ("hold",)])
     tick(client, decider, FAST, log_at(tmp_path), horizon_days=210)
     assert decider.seen[0][1]["지으려는 형식의 내 가게 30일 순이익"] == {"mart (25,31)": 5000}
+
+
+def test_situation_leaves_ramping_shop_out_of_measured_profit(tmp_path):
+    # 실제 회사(2026-12-17): 지은 지 하루 된 편의점의 「30일 순이익 442」를 실측으로 읽고 관망했다
+    eco = fixture("economy.json")
+    eco["buildings"][1]["ramp"]["daysLeft"] = 0
+    new = {**eco["buildings"][1], "id": 1900, "x": 30, "y": 30, "ramp": {"efficiency": 0.6, "opexMul": 1.5, "daysLeft": 25}}
+    eco["buildings"].append(new)
+    client = FakeClient({
+        "get_status": status(), "get_economy": eco,
+        "get_world": world(land=[(25, 31), (44, 48), (30, 30)], built=[(25, 31), (44, 48), (30, 30)]),
+        "get_facility_finance": {"facilities": [{"x": 25, "y": 31, "periodProfit": 5000},
+                                                {"x": 44, "y": 48, "periodProfit": -39000},
+                                                {"x": 30, "y": 30, "periodProfit": 442}]},
+        "get_catalog": fixture("catalog.json"), "get_map_overview": fixture("map_overview.json"),
+    })
+    decider = FakeDecider([(), ("hold",)])
+    tick(client, decider, FAST, log_at(tmp_path), horizon_days=210)
+    situation = decider.seen[0][1]
+    assert situation["지으려는 형식의 내 가게 30일 순이익"] == {"mart (25,31)": 5000}
+    assert "가동 초기 25일 남음" in situation["가동 초기라 실적에서 뺀 가게"]["mart (30,30)"]

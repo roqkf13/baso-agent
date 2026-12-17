@@ -154,3 +154,24 @@ def test_snapshot_reads_format_and_wage():
     s = snap(overstaffed)
     assert s.buildings[1].format == "mart" and s.buildings[1].wage_per_head == 2900
     assert s.buildings[0].format == ""
+
+
+def test_crew_raise_steps_to_what_demand_needs_not_to_max():
+    # 실제 회사(2026-12-17): 마트를 23→11로 줄인 다음 날, 품목 3개가 살짝(최대 수요/한도 1.11) 막히자
+    # 「11→23」이 다시 나와 하이쿠가 「비용 0」이라며 골랐다 — 오가기만 하고 인건비를 모른다
+    def tight(eco):
+        mart = eco["buildings"][1]
+        mart["crew"].update(target=11, actual=11, wagePerHead=2900)
+        eco["reports"]["daily"]["shopStats"]["25,31"] = {
+            "cereal": {"demand": 564, "cap": 507, "sold": 507, "limitedBy": "cap"},
+            "cooking_oil": {"demand": 133, "cap": 140, "sold": 133, "limitedBy": "demand"},
+            "cola": {"demand": 283, "cap": 301, "sold": 285, "limitedBy": "demand"},
+            "cookie": {"demand": 239, "cap": 235, "sold": 235, "limitedBy": "cap"},
+            "chips": {"demand": 894, "cap": 909, "sold": 894, "limitedBy": "demand"},
+            "detergent": {"demand": 125, "cap": 121, "sold": 121, "limitedBy": "cap"},
+        }
+    o = by_id(upkeep_options(snap(tight), DEFAULT))["crew:1797"]
+    assert o.action.args == {"buildingId": 1797, "crewTarget": 13}       # ceil(11 × 564/507)
+    assert "월 인건비" in o.summary and "놓친 매출" in o.summary
+    assert o.data["월 인건비 증가 추정"] == 2 * 2900
+    assert o.data["어제 놓친 매출"] == round(57 * 8.5 + 4 * 7.1 + 4 * 14.0, 2)

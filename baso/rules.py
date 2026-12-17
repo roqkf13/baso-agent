@@ -72,6 +72,22 @@ def _crew_cut_option(b: Building, pb: Playbook, where: str) -> Option | None:
                    "월 인건비 절감 추정": save, "해고 비용": "줄이는 인원마다 한 달 임금의 일부(게임 규칙)"})
 
 
+def _crew_raise_option(b: Building, where: str) -> Option:
+    """처리 한도에 막힌 품목이 있으면 가장 많이 막힌 품목의 수요를 받을 만큼만 늘린다 — 처리량은 인원에 비례.
+    최대 인원으로 한 번에 올리면 줄이기 선택지와 오가기만 한다(실제 회사 마트 23→11→23, 2026-12-17)."""
+    capped = [i for i in b.items if i.limited_by == "cap" and i.cap > 0]
+    need = max((i.demand / i.cap for i in capped), default=0.0)
+    want = min(b.crew_max, max(b.crew_target + 1, math.ceil(b.crew_target * need))) if capped else b.crew_max
+    lost = round(sum(max(0, i.demand - i.sold) * i.price for i in capped), 2)
+    more = (want - b.crew_target) * b.wage_per_head
+    return Option(f"crew:{b.id}",
+                  f"{where} 직원 목표 {b.crew_target}→{want} — 어제 {b.cap_limited_items}/{b.item_count} 품목이 처리 한도(cap)에 "
+                  f"막혀 놓친 매출 약 ${lost:,.0f}/일(가장 막힌 품목 수요/한도 {need:.2f}), 월 인건비 약 ${more:,.0f} 늘어남",
+                  Action("configure_building", {"buildingId": b.id, "crewTarget": want}),
+                  {**_evidence(b), "어제 놓친 매출": lost, "1명 월 임금": b.wage_per_head, "월 인건비 증가 추정": more,
+                   "판단": "놓친 매출은 매출이다 — 원가를 빼면 남는 돈은 그보다 적다. 인건비 증가와 견준다"})
+
+
 def upkeep_options(s: Snapshot, pb: Playbook, retail_base: Mapping[str, float] | None = None) -> list[Option]:
     """retail_base(품목 → 소매 기준가)가 있으면 가격 조정 선택지도 낸다(값의 상 · 하한을 기준가로 잡으므로)."""
     out: list[Option] = []
@@ -79,9 +95,7 @@ def upkeep_options(s: Snapshot, pb: Playbook, retail_base: Mapping[str, float] |
         where = f"{_NAME.get(b.type, b.type)}({b.x},{b.y})"
         if b.type == "shop" and b.item_count > 0:
             if b.cap_limited_items / b.item_count >= pb.shop_cap_limited_ratio and b.crew_target < b.crew_max:
-                out.append(_configure(
-                    b, f"{where} 직원 목표 {b.crew_target}→{b.crew_max} — 어제 {b.cap_limited_items}/{b.item_count} 품목이 "
-                       f"처리 한도(cap)에 막혀 손님을 놓침", "crew", crewTarget=b.crew_max))
+                out.append(_crew_raise_option(b, where))
             cut = _crew_cut_option(b, pb, where)
             if cut:
                 out.append(cut)
