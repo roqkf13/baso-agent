@@ -1,0 +1,307 @@
+"""실행기 — 상태를 읽고, 선택지를 만들고, 하이쿠에게 고르게 하고, 허용된 도구만 부르고, 전부 기록한다."""
+from __future__ import annotations
+
+import json
+import os
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+from baso.decide import Decider, decide
+from baso.growth import AP_BUILD, block_options, cell_options, may_expand, payback_months, shop_config
+from baso.mcp import AuthError, ResultUnknown, ServerUnavailable, ToolError
+from baso.model import Action, Decision, Option, Snapshot, Usage
+from baso.playbook import Playbook
+from baso.rules import upkeep_options
+from baso.snapshot import net_30d_from, snapshot_from
+
+MUTATING_TOOLS = frozenset({"create_company", "survey_block", "buy_land", "build", "configure_building"})
+PRICE_IN, PRICE_OUT = 0.10e-6, 0.50e-6   # claude-haiku-5-5, 달러 / 토큰
+REAL_SECONDS_PER_GAME_DAY = 120
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _brief(obj: Any, n: int = 300) -> str:
+    text = obj if isinstance(obj, str) else json.dumps(obj, ensure_ascii=False, default=str)
+    return text[:n]
+
+
+# ---- 기록 -----------------------------------------------------------------------
+class DecisionLog:
+    """log/auto/<UTC 날짜>.jsonl 에 한 줄씩 덧붙이고 표준출력에도 한 줄. 공개 저장소에 올라가므로 비밀값을 넣지 않는다."""
+
+    def __init__(self, root: Path, clock: Callable[[], datetime] = _utcnow):
+        self.dir = Path(root) / "log" / "auto"
+        self.clock = clock
+        self._decisions: list[dict] = []
+        for f in sorted(self.dir.glob("*.jsonl"))[-2:]:
+            for line in f.read_text(encoding="utf-8").splitlines():
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if rec.get("kind") == "decision":
+                    self._decisions.append(rec)
+
+    def write(self, kind: str, **fields) -> None:
+        now = self.clock()
+        rec = {"t": now.isoformat(timespec="seconds"), "kind": kind, **fields}
+        self.dir.mkdir(parents=True, exist_ok=True)
+        with open(self.dir / f"{now:%Y-%m-%d}.jsonl", "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False, default=str) + "\n")
+        if kind == "decision":
+            self._decisions.append(rec)
+        print(self._line(rec), flush=True)
+
+    @staticmethod
+    def _line(r: dict) -> str:
+        k = r["kind"]
+        if k == "decision":
+            first = next(iter(r.get("reasons", {}).values()), "")
+            return f"[결정] {r['point']}: {', '.join(r['chosen']) or '없음'} ({r['source']}) — {first[:120]}"
+        if k == "action":
+            tail = "dry-run" if r.get("dry_run") else (f"오류: {r['error']}" if "error" in r else _brief(r.get("result", ""), 120))
+            return f"[행동] {r['tool']} {_brief(r['args'], 120)} → {tail}"
+        rest = {key: v for key, v in r.items() if key not in ("t", "kind")}
+        return f"[{k}] {_brief(rest, 300)}"
+
+    def recent(self, n: int = 8) -> list[str]:
+        out = []
+        for r in self._decisions[-n:]:
+            reasons = r.get("reasons") or {}
+            why = next(iter(reasons.values()), "")
+            out.append(f"{r['t'][:16]} {r['point']}: {', '.join(r.get('chosen') or []) or '없음'} — {why[:100]} ({r.get('source', '')})")
+        return out
+
+
+# ---- 시간 창 ---------------------------------------------------------------------
+def _parse(ts: str) -> datetime:
+    return datetime.fromisoformat(ts.replace("Z", "+00:00"))
+
+
+def pick_window(now: datetime, pb: Playbook) -> tuple[str, str, datetime] | None:
+    for name, start, end, env in pb.windows:
+        s, e = _parse(start), _parse(end)
+        if s <= now < e:
+            return name, env, e
+    return None
+
+
+# ---- 실행 ------------------------------------------------------------------------
+def execute(client, action: Action, *, dry_run: bool, log: DecisionLog) -> Any | None:
+    if action.tool not in MUTATING_TOOLS:
+        raise ValueError(f"허용 목록 밖의 도구: {action.tool}")
+    if dry_run:
+        log.write("action", tool=action.tool, args=action.args, dry_run=True)
+        return None
+    try:
+        res = client.call(action.tool, action.args, mutating=True)
+    except ToolError as e:
+        log.write("action", tool=action.tool, args=action.args, error=f"거절: {e.message}")
+        return None
+    except ResultUnknown as e:
+        log.write("action", tool=action.tool, args=action.args, error=str(e))
+        return None
+    log.write("action", tool=action.tool, args=action.args, result=_brief(res))
+    return res
+
+
+class _Tick:
+    """한 틱 동안의 사용량 · 한 일 수 · 실행 설정."""
+
+    def __init__(self, client, decider, pb: Playbook, log: DecisionLog, horizon_days: int | None, dry_run: bool, memo: dict):
+        self.client, self.decider, self.pb, self.log = client, decider, pb, log
+        self.horizon_days, self.dry_run, self.memo = horizon_days, dry_run, memo
+        self.usage = Usage()
+        self.acted = 0
+
+    def do(self, action: Action) -> Any | None:
+        res = execute(self.client, action, dry_run=self.dry_run, log=self.log)
+        if res is not None or self.dry_run:
+            self.acted += 1
+        return res
+
+    def choose(self, point: str, situation: dict, options: list[Option], pick: str) -> Decision:
+        d = decide(self.decider, point, situation, options, pick)
+        self.usage = self.usage + d.usage
+        data = {k: v for k, v in situation.items() if k != "최근 결정"}
+        self.log.write("decision", point=point, data=data,
+                       options=[{"id": o.id, "summary": o.summary} for o in options],
+                       chosen=list(d.chosen), reasons=d.reasons, rejected=d.rejected,
+                       observation=d.observation, source=d.source,
+                       usage={"calls": d.usage.calls, "input_tokens": d.usage.input_tokens,
+                              "output_tokens": d.usage.output_tokens})
+        return d
+
+    # 3 · 4단계: 설정 안 된 상점 설정, 놀리는 내 땅에 짓기 — 판단 없음(규칙)
+    def settle(self, status: dict | None = None) -> tuple[dict, Snapshot]:
+        status = status or self.client.call("get_status")
+        s = snapshot_from(status, self.client.call("get_economy"))
+        self._configure_new(s)
+        world = self.client.call("get_world", {"withLand": True, "companyIds": [s.company_id]})
+        mine = s.company_id
+        owned = {(l["x"], l["y"]) for l in world.get("land") or [] if l.get("companyId") == mine}
+        built = {(b["x"], b["y"]) for b in world.get("buildings") or [] if b.get("companyId") == mine}
+        built_any = False
+        for x, y in sorted(owned - built):
+            if s.ap_left < AP_BUILD or s.cash - self.pb.shop_cost < self.pb.cash_reserve:
+                self.log.write("note", text=f"({x},{y}) 빈 내 땅 — 행동력 {s.ap_left} · 현금 {s.cash:,.0f} 이라 이번엔 못 짓는다")
+                continue
+            res = self.do(Action("build", {"x": x, "y": y, "type": "shop", "kind": self.pb.shop_kind,
+                                           "size": self.pb.shop_size}, AP_BUILD, self.pb.shop_cost))
+            built_any = built_any or res is not None
+        if built_any:
+            status = self.client.call("get_status")
+            s = snapshot_from(status, self.client.call("get_economy"))
+            self._configure_new(s)
+        return status, s
+
+    def _configure_new(self, s: Snapshot) -> None:
+        for b in s.shops():
+            if b.item_count == 0:
+                if "catalog" not in self.memo:
+                    self.memo["catalog"] = self.client.call("get_catalog")
+                self.do(Action("configure_building", shop_config(b.id, self.memo["catalog"], b.crew_max, self.pb)))
+
+    def situation(self, status: dict, s: Snapshot, net: dict, horizon: int) -> dict:
+        return {
+            "오늘(게임 일)": s.day_index, "현금": round(s.cash), "행동력": s.ap_left, "남은 일수": horizon,
+            "건물": [{"id": b.id, "종류": b.type, "위치": [b.x, b.y], "규모": b.size,
+                     "인원": f"{b.crew_actual}/{b.crew_target}(최대 {b.crew_max})", "가동 초기 남은 일수": b.ramp_days_left}
+                    for b in s.buildings],
+            "시설 30일 순이익": {f"{x},{y}": v for (x, y), v in net.items()},
+            "운영 수치": {"예비 현금": self.pb.cash_reserve, "가게 형식": f"{self.pb.shop_kind} {self.pb.shop_size}",
+                       "가게 건설비": self.pb.shop_cost, "가게 월 순이익 추정": self.pb.est_shop_net_per_month,
+                       "회수 개월": round(payback_months(self.pb), 1)},
+            "최근 결정": self.log.recent(),
+        }
+
+
+def tick(client, decider: Decider | None, pb: Playbook, log: DecisionLog, *, horizon_days: int | None,
+         dry_run: bool = False, memo: dict | None = None) -> Usage:
+    t = _Tick(client, decider, pb, log, horizon_days, dry_run, memo if memo is not None else {})
+    t.memo.setdefault("skip", set())
+    try:
+        status = client.call("get_status")
+    except ServerUnavailable as e:
+        log.write("error", where="get_status", error=str(e))
+        return t.usage
+    # 2. 회사가 없으면 세운다(규칙)
+    if not status.get("company"):
+        if t.do(Action("create_company", {})) is None:
+            log.write("tick", day=status["gameDate"]["dayIndex"], cash=0, ap=0, acted=t.acted, llm_calls=0)
+            return t.usage
+        status = None   # 새 회사 — 다시 읽는다
+    status, s = t.settle(status)
+    horizon = horizon_days if horizon_days is not None else int(status["season"].get("fullDaysLeft") or 0)
+    net = net_30d_from(client.call("get_facility_finance", {"period": "30d"}))
+    # 5. 유지 — 하이쿠가 여럿 고른다
+    upkeep = upkeep_options(s, pb)
+    if upkeep:
+        d = t.choose("유지", t.situation(status, s, net, horizon), upkeep, "any")
+        for o in upkeep:
+            if o.id in d.chosen:
+                t.do(o.action)
+    # 6. 확장 — 코드가 허가하면 블록 → 칸을 하이쿠가 하나씩 고른다
+    ok, why = may_expand(s, net, pb, horizon)
+    log.write("check", what="확장 허가", ok=ok, why=why)
+    if ok:
+        _expand(t, status, s, net, horizon)
+    final = client.call("get_status") if t.acted and not dry_run else status
+    company = final.get("company") or {}
+    log.write("tick", day=final["gameDate"]["dayIndex"], cash=company.get("cash"),
+              ap=(final.get("actionPoints") or {}).get("left"), acted=t.acted, llm_calls=t.usage.calls,
+              input_tokens=t.usage.input_tokens, output_tokens=t.usage.output_tokens)
+    return t.usage
+
+
+def _expand(t: _Tick, status: dict, s: Snapshot, net: dict, horizon: int) -> None:
+    if "overview" not in t.memo:
+        t.memo["overview"] = t.client.call("get_map_overview")
+    shops_xy = [(b.x, b.y) for b in s.shops()]
+    blocks = block_options(t.memo["overview"], shops_xy, t.pb, skip=t.memo["skip"])
+    if len(blocks) == 1:  # HOLD 만
+        t.log.write("note", text="조사할 블록 후보가 없다(모두 내 상점 근처이거나 이미 봤다)")
+        return
+    d = t.choose("확장 블록", t.situation(status, s, net, horizon), blocks, "one")
+    pick = next(o for o in blocks if o.id == d.chosen[0])
+    if pick.action is None:
+        return
+    survey = t.do(pick.action)
+    if not isinstance(survey, dict):
+        return
+    block = pick.action.args["block"]
+    cells = cell_options(survey, shops_xy, t.pb)
+    situation = {**t.situation(status, s, net, horizon), "조사한 블록": block,
+                 "블록 주민": (survey.get("demographics") or {}).get("residents"),
+                 "잘 팔리는 품목군": survey.get("topGroups")}
+    d = t.choose("매입 칸", situation, cells, "one")
+    cell = next(o for o in cells if o.id == d.chosen[0])
+    if cell.action is None:
+        t.memo["skip"].add(block)
+        return
+    if t.do(cell.action) is None:
+        return
+    t.settle()   # 산 땅에 바로 짓고 설정한다 — 놀리면 재산세만 낸다
+
+
+# ---- 반복 ------------------------------------------------------------------------
+def run(client, decider: Decider | None, pb: Playbook, log: DecisionLog, *, until: float, dry_run: bool = False,
+        once: bool = False, clock: Callable[[], float] = time.monotonic,
+        horizon_fn: Callable[[], int | None] = lambda: None) -> int:
+    total, ticks, code = Usage(), 0, 0
+    memo: dict = {}
+    try:
+        while True:
+            try:
+                total = total + tick(client, decider, pb, log, horizon_days=horizon_fn(), dry_run=dry_run, memo=memo)
+                ticks += 1
+            except AuthError as e:
+                log.write("error", where="tick", error=str(e))
+                code = 2
+                break
+            except Exception as e:  # 한 날의 실패로 멈추지 않는다 — 다음 날 다시 읽는다
+                log.write("error", where="tick", error=f"{type(e).__name__}: {str(e)[:300]}")
+                ticks += 1
+            if once or clock() >= until:
+                break
+            try:
+                if not _wait_next_day(client, until, clock, log):
+                    break
+            except AuthError as e:
+                log.write("error", where="wait_for_next_day", error=str(e))
+                code = 2
+                break
+    finally:
+        cost = total.input_tokens * PRICE_IN + total.output_tokens * PRICE_OUT
+        log.write("end", ticks=ticks, llm_calls=total.calls, input_tokens=total.input_tokens,
+                  output_tokens=total.output_tokens, cost_usd=cost, exit_code=code)
+        _step_summary(ticks, total, cost, code)
+    return code
+
+
+def _wait_next_day(client, until: float, clock: Callable[[], float], log: DecisionLog) -> bool:
+    while True:
+        try:
+            r = client.call("wait_for_next_day")
+            if isinstance(r, dict) and r.get("advanced"):
+                return True
+        except AuthError:
+            raise
+        except Exception as e:
+            log.write("error", where="wait_for_next_day", error=f"{type(e).__name__}: {str(e)[:200]}")
+        if clock() >= until:
+            return False
+
+
+def _step_summary(ticks: int, total: Usage, cost: float, code: int) -> None:
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not path:
+        return
+    with open(path, "a", encoding="utf-8") as f:
+        f.write("| 틱 | 하이쿠 호출 | 입력 토큰 | 출력 토큰 | 추정 비용 | 종료 코드 |\n|---|---|---|---|---|---|\n"
+                f"| {ticks} | {total.calls} | {total.input_tokens:,} | {total.output_tokens:,} | ${cost:.4f} | {code} |\n")

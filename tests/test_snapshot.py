@@ -27,3 +27,12 @@ def test_snapshot_tolerates_missing_reports_and_ramp():
     s = snapshot_from(fixture("status.json"), eco)
     assert s.buildings[1].cap_limited_items == 0 and s.buildings[1].ramp_days_left == 0
     assert s.buildings[0].missed_patients == 0
+
+
+def test_net_30d_from_facility_finance():
+    from baso.snapshot import net_30d_from
+    fin = {"period": "30d", "facilities": [
+        {"buildingId": 1822, "x": 34, "y": 39, "type": "shop", "periodRevenue": 7107, "periodExpense": 7688, "periodProfit": -581},
+        {"buildingId": 1797, "x": 25, "y": 31, "type": "shop", "periodProfit": 41_000}]}
+    assert net_30d_from(fin) == {(34, 39): -581.0, (25, 31): 41_000.0}
+    assert net_30d_from({}) == {}

@@ -43,3 +43,8 @@ def snapshot_from(status: dict, economy: dict | None) -> Snapshot:
         ap_left=int(status.get("actionPoints", {}).get("left", 0)) if company else 0,
         buildings=tuple(buildings),
     )
+
+
+def net_30d_from(finance: dict) -> dict[tuple[int, int], float]:
+    """get_facility_finance {period: 30d} → {(x, y): 최근 30일 순이익}."""
+    return {(f["x"], f["y"]): float(f.get("periodProfit") or 0) for f in (finance or {}).get("facilities") or []}
