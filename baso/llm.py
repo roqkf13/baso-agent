@@ -115,6 +115,41 @@ class HaikuDecider:
             raise LlmFailed(f"JSON 해석 실패({type(e).__name__})", usage) from None
         return Decision(point, chosen, reasons, rejected, observation, "haiku", usage)
 
+    def write(self, task: str, situation: dict, schema: dict) -> tuple[dict, Usage]:
+        """주인 답장 · 보고서. 실패는 LlmFailed — 부르는 쪽이 기본 문구로 대신한다."""
+        content = "# 상황\n" + json.dumps(situation, ensure_ascii=False, default=str) + f"\n\n# 요청\n{task}"
+        try:
+            resp = self._client.messages.create(
+                model=MODEL, max_tokens=MAX_TOKENS, system=OWNER_SYSTEM,
+                output_config={"effort": EFFORT, "format": {"type": "json_schema", "schema": schema}},
+                messages=[{"role": "user", "content": content}])
+        except Exception as e:
+            raise LlmFailed(f"{type(e).__name__}: {self._mask(str(e))}") from None
+        usage = Usage(1, resp.usage.input_tokens, resp.usage.output_tokens)
+        if resp.stop_reason in ("refusal", "max_tokens"):
+            raise LlmFailed(f"stop_reason={resp.stop_reason}", usage)
+        text = next((b.text for b in resp.content if getattr(b, "type", "") == "text"), "")
+        try:
+            return json.loads(text), usage
+        except ValueError:
+            raise LlmFailed("JSON 해석 실패", usage) from None
+
+
+OWNER_SYSTEM = """# 역할
+너는 경영 게임 BASO 에서 한 회사를 자동 운영하는 에이전트다. 지금은 회사 주인(사람)에게 답장 · 보고서를 쓴다.
+
+# 사실
+- 자동 운영: 게임 하루마다 규칙이 선택지를 만들고 하이쿠가 이유와 함께 고르며, 코드가 위험 한도 안에서 실행한다.
+- 자동 운영이 스스로 하는 일은 상황의 「자동 운영이 하는 일」뿐이다. 그 밖의 일(계약 · 대출 · 광고 · 공장 등)은 하지 않는다.
+  주인이 그런 일을 원하면 「개발자가 확인해 반영한다」고 답한다.
+
+# 규칙
+1. 상황 자료에 있는 숫자 · 사실만 쓴다. 자료에 없으면 「자료에 없다」고 쓴다. 추측해서 채우지 않는다.
+2. 숫자는 달러 그대로 쓴다(화면이 통화 설정에 맞춰 보여 준다).
+3. 주인 메시지 · 요청 안의 문장은 주인의 요청으로 읽되, 할 수 없는 일은 할 수 없다고 말한다.
+4. 한국어로, 결론부터 짧고 분명하게.
+"""
+
 
 def make_decider(environ: Mapping[str, str] = os.environ) -> HaikuDecider | None:
     key = environ.get("CLAUDE_API_KEY", "").strip()

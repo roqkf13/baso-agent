@@ -1,5 +1,6 @@
 """실행이 끝날 때 주인(사람)에게 올리는 운영 보고 — 가이드 「무엇을 왜 했는지 기록하고 주인에게 보고한다」."""
 import itertools
+import json
 
 from baso.owner import run_report
 from baso.runner import run
@@ -86,3 +87,75 @@ def test_report_failure_does_not_break_run(tmp_path):
     code = run(client, FakeDecider([("survey:D3",), ("buy:25,31",)]), FAST, log_at(tmp_path), until=1e9, once=True,
                clock=itertools.count().__next__)
     assert code == 0
+
+
+# ---- 주인 메시지 · 보고서 요청 ------------------------------------------------------------
+from baso.llm import LlmFailed  # noqa: E402
+from baso.owner import serve_owner  # noqa: E402
+from tests.fakes import FakeClient, FakeWriter, fixture  # noqa: E402
+from tests.test_runner import status  # noqa: E402
+
+QUIET = {"get_owner_messages": {"unread": [], "history": []}, "get_owner_requests": {"requests": []}}
+CONTEXT = {"get_status": status(), "get_economy": fixture("economy.json"),
+           "get_facility_finance": {"facilities": [{"x": 25, "y": 31, "periodProfit": 5000}]}}
+MSG = {"unread": [{"id": 3, "body": "편의점 몇 개 지었어?"}], "history": []}
+REQ = {"requests": [{"id": 12, "type": "recommend", "guide": "다음 달 운영을 추천하라"}], "howTo": "submit_report 로"}
+
+
+def test_serve_owner_quiet_makes_no_more_calls(tmp_path):
+    client, writer = FakeClient(dict(QUIET)), FakeWriter([])
+    serve_owner(client, writer, log_at(tmp_path))
+    assert client.tools() == ["get_owner_messages", "get_owner_requests"] and writer.seen == []
+
+
+def test_serve_owner_replies_to_unread_message(tmp_path):
+    client = FakeClient({**QUIET, **CONTEXT, "get_owner_messages": MSG, "reply_to_owner": {"ok": True}})
+    writer = FakeWriter([{"body": "편의점은 3곳입니다." + "가" * 2000}])
+    log = log_at(tmp_path)
+    serve_owner(client, writer, log)
+    sent = [c for c in client.calls if c[0] == "reply_to_owner"]
+    assert len(sent) == 1 and sent[0][2] is True and len(sent[0][1]["body"]) <= 1000
+    task, situation = writer.seen[0]
+    assert "편의점 몇 개 지었어?" in json.dumps(situation, ensure_ascii=False)
+    assert situation["회사"]["현금"] == 30_000_000 and situation["시설 30일 순이익"] == {"25,31": 5000}
+    owner = [r for r in log.session if r["kind"] == "owner"]
+    assert owner and "편의점 몇 개" not in json.dumps(owner, ensure_ascii=False)   # 공개 기록에 주인 말을 싣지 않는다
+
+
+def test_serve_owner_answers_report_request(tmp_path):
+    client = FakeClient({**QUIET, **CONTEXT, "get_owner_requests": REQ, "submit_report": {"reportId": 300}})
+    writer = FakeWriter([{"title": "다음 달 추천", "summary": "편의점을 더 짓는다",
+                          "sections": [{"heading": "근거", "body": "- 편의점 30일 +18,389"}]}])
+    serve_owner(client, writer, log_at(tmp_path))
+    sent = [c[1] for c in client.calls if c[0] == "submit_report"]
+    assert sent == [{"request_id": 12, "type": "recommend", "title": "다음 달 추천", "summary": "편의점을 더 짓는다",
+                     "sections": [{"heading": "근거", "body": "- 편의점 30일 +18,389"}]}]
+    assert "다음 달 운영을 추천하라" in json.dumps(writer.seen[0][1], ensure_ascii=False)
+
+
+def test_serve_owner_falls_back_when_haiku_fails(tmp_path):
+    client = FakeClient({**QUIET, **CONTEXT, "get_owner_messages": MSG, "get_owner_requests": REQ,
+                         "reply_to_owner": {"ok": True}, "submit_report": {"reportId": 301}})
+    serve_owner(client, FakeWriter([LlmFailed("x"), LlmFailed("y")]), log_at(tmp_path))
+    assert [c[0] for c in client.calls].count("reply_to_owner") == 1
+    rep = next(c[1] for c in client.calls if c[0] == "submit_report")
+    assert rep["request_id"] == 12 and rep["title"] and rep["summary"]
+
+
+def test_serve_owner_without_writer_still_answers(tmp_path):
+    client = FakeClient({**QUIET, **CONTEXT, "get_owner_messages": MSG, "reply_to_owner": {"ok": True}})
+    serve_owner(client, None, log_at(tmp_path))
+    assert "reply_to_owner" in client.tools()
+
+
+def test_run_serves_owner_each_tick_but_not_in_dry_run(tmp_path):
+    client = opening_client()
+    client.responses.update(QUIET)
+    run(client, FakeDecider([("survey:D3",), ("buy:25,31",)]), FAST, log_at(tmp_path), until=1e9, once=True,
+        clock=itertools.count().__next__)
+    assert "get_owner_messages" in client.tools()
+    client = opening_client()
+    client.responses.update(QUIET)
+    run(client, FakeDecider([("survey:D3",), ("buy:25,31",)]), FAST, log_at(tmp_path), until=1e9, once=True,
+        dry_run=True, clock=itertools.count().__next__)
+    assert "get_owner_messages" not in client.tools()

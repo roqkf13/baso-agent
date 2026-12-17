@@ -14,7 +14,7 @@ from baso.decide import Decider, decide
 from baso.growth import AP_BUILD, block_options, cell_options, may_expand, payback_months, shop_config
 from baso.mcp import AuthError, ResultUnknown, ServerUnavailable, ToolError
 from baso.model import Action, Decision, Option, Snapshot, Usage
-from baso.owner import run_report
+from baso.owner import run_report, serve_owner
 from baso.playbook import Playbook
 from baso.rules import upkeep_options
 from baso.snapshot import net_30d_from, snapshot_from
@@ -323,8 +323,16 @@ def run(client, decider: Decider | None, pb: Playbook, log: DecisionLog, *, unti
         horizon_fn: Callable[[], int | None] = lambda: None, sleep: Callable[[float], None] = time.sleep) -> int:
     total, ticks, code = Usage(), 0, 0
     memo: dict = {}
+    writer = decider if hasattr(decider, "write") else None
     try:
         while True:
+            if not dry_run:   # 가이드: 주인 응대가 먼저다(메시지 · 보고서 요청). 실패해도 운영은 계속
+                try:
+                    total = total + serve_owner(client, writer, log)
+                except AuthError:
+                    pass       # 아래 틱이 인증 실패를 기록하고 멈춘다
+                except Exception as e:
+                    log.write("error", where="owner", error=f"{type(e).__name__}: {str(e)[:300]}")
             try:
                 total = total + tick(client, decider, pb, log, horizon_days=horizon_fn(), dry_run=dry_run, memo=memo)
                 ticks += 1

@@ -46,3 +46,18 @@ class FakeDecider:
         self.seen.append((point, situation, list(options)))
         chosen = tuple(self.picks.pop(0))
         return Decision(point, chosen, {c: "가짜 이유" for c in chosen}, {}, "가짜 관찰", "haiku", Usage(1, 100, 20))
+
+
+class FakeWriter:
+    """주인 답장 · 보고서를 쓰는 하이쿠 대신. outs 를 차례로 돌려준다(예외면 던진다). 받은 것은 seen 에."""
+
+    def __init__(self, outs: list):
+        self.outs = list(outs)
+        self.seen: list[tuple[str, dict]] = []
+
+    def write(self, task: str, situation: dict, schema: dict):
+        self.seen.append((task, situation))
+        out = self.outs.pop(0)
+        if isinstance(out, Exception):
+            raise out
+        return out, Usage(1, 50, 30)

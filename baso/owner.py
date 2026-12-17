@@ -111,3 +111,128 @@ def run_report(records: list[dict], cash_before: float | None = None) -> dict | 
         actions += ("\n" if actions else "") + line
     return {"type": "status", "title": _cut(f"자동 운영 보고 — {span}", 120), "summary": summary,
             "sections": sections, "actions_taken": actions}
+
+
+# ---- 주인 메시지 · 보고서 요청 ------------------------------------------------------------
+# 가이드 하루 루프: 「주인 응대가 먼저다」 — get_owner_requests → submit_report, get_owner_messages → reply_to_owner.
+# 공개 저장소에 올라가는 기록에는 주인 말과 답장 내용을 싣지 않는다(건수 · 번호만).
+
+REPORT_TYPES = ("status", "recommend", "plan", "improve")
+CAN_DO = "편의점 짓기(조사 · 땅 매입 · 건설) · 품목 값 · 직원 수 · 자동 매입 · 의원 임금"
+
+REPLY_SCHEMA = {"type": "object", "properties": {"body": {"type": "string"}},
+                "required": ["body"], "additionalProperties": False}
+REPORT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "title": {"type": "string"},
+        "summary": {"type": "string"},
+        "sections": {"type": "array", "items": {
+            "type": "object", "properties": {"heading": {"type": "string"}, "body": {"type": "string"}},
+            "required": ["heading", "body"], "additionalProperties": False}},
+    },
+    "required": ["title", "summary", "sections"], "additionalProperties": False,
+}
+REPLY_TASK = ("주인이 남긴 메시지(상황의 「주인 메시지」 중 안 읽은 것)에 답장을 쓴다. 무엇을 했고 무엇을 할지, "
+              "물은 것에 대한 답을 상황 자료의 숫자로 짧게(1000자 이내).")
+REPORT_TASK = ("주인이 요청한 보고서를 쓴다(상황의 「요청」 — 종류와 작성 지침을 따른다). summary 는 결론부터 몇 문장, "
+               "sections 는 3~6개, body 는 markdown. 추천 · 계획은 자동 운영이 하는 일과 주인이 결정할 일을 나눠 적는다.")
+
+
+def _num(v) -> float:
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _context(client, log) -> dict:
+    """답장 · 보고서에 쓸 사실 자료. 못 읽은 것은 빼고 간다(그 사실을 적는다)."""
+    ctx: dict = {"자동 운영이 하는 일": CAN_DO, "최근 결정": log.recent()}
+    try:
+        st = client.call("get_status")
+        c = st.get("company") or {}
+        ctx["회사"] = {"이름": c.get("name"), "현금": c.get("cash"), "게임 날": (st.get("gameDate") or {}).get("dayIndex"),
+                     "자율성": (st.get("autonomy") or {}).get("level")}
+    except Exception as e:
+        ctx["회사"] = f"못 읽음({type(e).__name__})"
+    try:
+        eco = client.call("get_economy")
+        ctx["시설"] = [{"id": b.get("id"), "종류": b.get("type"), "형식": b.get("format"), "위치": [b.get("x"), b.get("y")],
+                      "직원": (b.get("crew") or {}).get("actual"),
+                      "품목 · 값": [[i.get("item"), i.get("price")] for i in b.get("items") or []]}
+                     for b in eco.get("buildings") or []]
+    except Exception as e:
+        ctx["시설"] = f"못 읽음({type(e).__name__})"
+    try:
+        fin = client.call("get_facility_finance", {"period": "30d"})
+        ctx["시설 30일 순이익"] = {f"{f['x']},{f['y']}": _num(f.get("periodProfit"))
+                             for f in (fin or {}).get("facilities") or []}
+    except Exception as e:
+        ctx["시설 30일 순이익"] = f"못 읽음({type(e).__name__})"
+    mine = run_report(log.session)
+    if mine:
+        ctx["이번 실행에서 한 일"] = mine["summary"]
+    return ctx
+
+
+def _fallback_reply(ctx: dict) -> str:
+    c = ctx.get("회사") if isinstance(ctx.get("회사"), dict) else {}
+    shops = [s for s in ctx.get("시설") or [] if isinstance(s, dict) and s.get("종류") == "shop"]
+    now = (f" 지금 게임 {c.get('게임 날')}일, 현금 ${_num(c.get('현금')):,.0f}, 상점 {len(shops)}곳입니다." if c else "")
+    return (f"메시지 받았습니다. 지금은 자동 운영 중이라 정해진 일({CAN_DO})만 스스로 합니다. "
+            f"말씀하신 내용은 개발자가 확인해 반영합니다.{now}")
+
+
+def _fallback_report(ctx: dict) -> dict:
+    c = ctx.get("회사") if isinstance(ctx.get("회사"), dict) else {}
+    net = ctx.get("시설 30일 순이익") if isinstance(ctx.get("시설 30일 순이익"), dict) else {}
+    rows = [[s.get("id"), s.get("형식") or s.get("종류"), f"{s['위치'][0]},{s['위치'][1]}",
+             net.get(f"{s['위치'][0]},{s['위치'][1]}", "")] for s in ctx.get("시설") or [] if isinstance(s, dict)]
+    return {"title": f"현황 — 게임 {c.get('게임 날', '?')}일",
+            "summary": (f"현금 ${_num(c.get('현금')):,.0f}, 시설 {len(rows)}곳. 자동 운영({CAN_DO}) 중이다. "
+                        "글로 된 분석은 이번에 만들지 못해 숫자만 올린다."),
+            "sections": [{"heading": "시설과 30일 순이익", "body": "최근 30일 순이익(달러).",
+                          "table": {"columns": ["건물", "형식", "위치", "30일 순이익"], "rows": rows}},
+                         {"heading": "최근 결정", "body": "\n".join(f"- {x}" for x in ctx.get("최근 결정") or []) or "없음"}]}
+
+
+def _write(writer, task: str, ctx: dict, schema: dict, log):
+    """하이쿠로 쓰고, 없거나 실패하면 None(규칙 문구로 대신한다)."""
+    if writer is None:
+        return None, None
+    try:
+        return writer.write(task, ctx, schema)
+    except Exception as e:
+        log.write("note", text=f"주인 응대 글을 하이쿠로 못 썼다 — 기본 문구로 대신한다({type(e).__name__})")
+        return None, None
+
+
+def serve_owner(client, writer, log):
+    """대기 중인 주인 메시지에 답하고 보고서 요청을 처리한다. 쓴 하이쿠 사용량(Usage)을 돌려준다."""
+    from baso.model import Usage
+    used = Usage()
+    msgs = client.call("get_owner_messages", {"recent": 5}) or {}
+    reqs = (client.call("get_owner_requests") or {})
+    unread, pending = msgs.get("unread") or [], reqs.get("requests") or []
+    if not unread and not pending:
+        return used
+    ctx = _context(client, log)
+    if unread:
+        out, u = _write(writer, REPLY_TASK, {**ctx, "주인 메시지": {"안 읽은 것": unread, "지난 대화": msgs.get("history")}},
+                        REPLY_SCHEMA, log)
+        used = used + (u or Usage())
+        body = (out or {}).get("body") or _fallback_reply(ctx)
+        client.call("reply_to_owner", {"body": _cut(body, 1000)}, mutating=True)
+        log.write("owner", what="reply", messages=len(unread), source="haiku" if out else "rule")
+    for req in pending:
+        out, u = _write(writer, REPORT_TASK, {**ctx, "요청": req, "작성 방법": reqs.get("howTo")}, REPORT_SCHEMA, log)
+        used = used + (u or Usage())
+        rep = out or _fallback_report(ctx)
+        args = {"request_id": req.get("id"), "type": req.get("type") if req.get("type") in REPORT_TYPES else "status",
+                "title": _cut(rep["title"] or "보고서", 120), "summary": _cut(rep["summary"] or "-", MAX_SUMMARY),
+                "sections": [{k: v for k, v in s.items() if k in ("heading", "body", "table")} for s in rep["sections"][:20]]}
+        res = client.call("submit_report", args, mutating=True)
+        log.write("owner", what="report", request_id=req.get("id"),
+                  report_id=(res or {}).get("reportId") if isinstance(res, dict) else None, source="haiku" if out else "rule")
+    return used
