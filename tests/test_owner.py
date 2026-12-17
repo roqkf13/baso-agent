@@ -67,11 +67,13 @@ def test_run_report_stays_within_limits_on_long_run():
 
 def test_run_submits_report_at_end(tmp_path):
     client = opening_client()
-    client.responses["submit_report"] = {"id": 7}
-    run(client, FakeDecider([("survey:D3",), ("buy:25,31",)]), FAST, log_at(tmp_path), until=1e9, once=True,
+    client.responses["submit_report"] = {"reportId": 7}   # 실서버 응답 키(2026-12-17 요청 138 → reportId 242)
+    log = log_at(tmp_path)
+    run(client, FakeDecider([("survey:D3",), ("buy:25,31",)]), FAST, log, until=1e9, once=True,
         clock=itertools.count().__next__)
     sent = [c for c in client.calls if c[0] == "submit_report"]
     assert len(sent) == 1 and sent[0][2] is True and sent[0][1]["type"] == "status"
+    assert [r["id"] for r in log.session if r["kind"] == "report"] == [7]
 
 
 def test_dry_run_does_not_report(tmp_path):

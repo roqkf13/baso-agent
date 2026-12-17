@@ -556,7 +556,7 @@ def _report_to_owner(client, log: DecisionLog) -> None:
         return
     try:
         res = client.call("submit_report", rep, mutating=True)
-        log.write("report", title=rep["title"], id=(res or {}).get("id") if isinstance(res, dict) else None)
+        log.write("report", title=rep["title"], id=(res or {}).get("reportId") if isinstance(res, dict) else None)
     except Exception as e:
         log.write("error", where="submit_report", error=f"{type(e).__name__}: {str(e)[:300]}")
 
