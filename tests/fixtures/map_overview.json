@@ -1,0 +1,10 @@
+{"size": 100, "blockCols": ["block", "zones(상위 3개 구역:칸 수)", "vacantLots", "avgLand", "avgDay", "avgNight"],
+ "blocks": [
+  ["A1", "sea:83,outskirts:17", 0, 13, 2, 2],
+  ["B1", "sea:100", 0, 0, 0, 0],
+  ["C5", "office:79,entertainment:17,apartment:4", 9, 246, 219, 70],
+  ["D3", "apartment:45,entertainment:42,office:13", 6, 88, 84, 150],
+  ["D4", "apartment:73,entertainment:21,office:6", 6, 114, 67, 160],
+  ["D5", "office:66,entertainment:34", 3, 218, 205, 100],
+  ["E5", "apartment:79,entertainment:12,house:9", 12, 91, 46, 141]
+ ]}

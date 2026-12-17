@@ -1,0 +1,122 @@
+"""확장 선택지 — 어느 블록을 조사하고 어느 칸을 살지, 지금 넓혀도 되는지. 입출력 없음."""
+from __future__ import annotations
+
+from typing import Collection, Mapping, Sequence
+
+from baso.model import HOLD, Action, Option, Snapshot
+from baso.playbook import Playbook
+
+AP_SURVEY, AP_BUY, AP_BUILD = 3, 2, 4
+LAND_UNIT = 2500          # 땅값 = land × 2500
+NPC_PREMIUM = 1.5         # NPC 건물이 선 칸은 1.5배
+BUY_SLACK = 1.02          # buy_land maxPrice 여유(조사 뒤 값이 조금 올라도 사게)
+ROW_KEYS = ("zones", "vacantLots", "avgLand", "avgDay", "avgNight")
+
+
+def block_center(block: str) -> tuple[int, int]:
+    """'D3' → (25, 35): 글자 = 세로 줄(A=0), 숫자 = 가로 칸(1부터), 블록 10×10."""
+    row = ord(block[0].upper()) - ord("A")
+    col = int(block[1:]) - 1
+    return col * 10 + 5, row * 10 + 5
+
+
+def _dist(a: tuple[int, int], b: tuple[int, int]) -> int:
+    return max(abs(a[0] - b[0]), abs(a[1] - b[1]))
+
+
+def _nearest(xy: tuple[int, int], shops_xy: Sequence[tuple[int, int]]) -> int | None:
+    return min((_dist(xy, s) for s in shops_xy), default=None)
+
+
+def payback_months(pb: Playbook) -> float:
+    """짓는 순간 회사 가치에서 빠지는 건설비 20% 를 월 순이익으로 되찾는 데 걸리는 개월."""
+    return 0.2 * pb.shop_cost / pb.est_shop_net_per_month
+
+
+def may_expand(s: Snapshot, net_30d: Mapping[tuple[int, int], float], pb: Playbook,
+               horizon_days: int) -> tuple[bool, str]:
+    shops = s.shops()
+    if len(shops) >= pb.max_shops:
+        return False, f"상점 수 {len(shops)} ≥ 상한 {pb.max_shops}"
+    ramping = [b for b in s.buildings if b.ramp_days_left > 0]
+    if ramping:
+        b = ramping[0]
+        return False, f"가동 초기인 건물이 있다({b.x},{b.y} 남은 {b.ramp_days_left}일) — 효과를 보고 넓힌다"
+    need = pb.shop_cost + pb.max_land_price
+    if s.cash - need < pb.cash_reserve:
+        return False, f"현금 {s.cash:,.0f} − 확장비 {need:,.0f} < 예비금 {pb.cash_reserve:,.0f}"
+    need_ap = AP_SURVEY + AP_BUY + AP_BUILD
+    if s.ap_left < need_ap:
+        return False, f"행동력 {s.ap_left} < {need_ap}(조사 · 매입 · 건설을 같은 날 끝내야 빈 땅 재산세가 안 붙는다)"
+    if s.buildings:
+        total = sum(net_30d.values())
+        if total < pb.min_net_30d_to_expand:
+            return False, f"기존 시설 30일 순이익 합 {total:,.0f} < {pb.min_net_30d_to_expand:,.0f}"
+    months = payback_months(pb)
+    left = horizon_days / 30
+    if months > left:
+        return False, f"회수 {months:.1f}개월 > 남은 {left:.1f}개월 — 지으면 끝날 때 가치가 줄어든다"
+    return True, f"확장 가능 — 현금 {s.cash:,.0f}, 행동력 {s.ap_left}, 회수 {months:.1f}개월 ≤ 남은 {left:.1f}개월"
+
+
+def block_options(overview: dict, shops_xy: Sequence[tuple[int, int]], pb: Playbook,
+                  skip: Collection[str] = (), n: int = 3) -> list[Option]:
+    rows = []
+    for row in overview.get("blocks") or []:
+        block, data = row[0], dict(zip(ROW_KEYS, row[1:6]))
+        flow = (data["avgDay"] or 0) + (data["avgNight"] or 0)
+        if flow <= 0 or block in skip:
+            continue
+        near = _nearest(block_center(block), shops_xy)
+        if near is not None and near < pb.min_shop_distance:
+            continue
+        rows.append((flow, block, data, near))
+    rows.sort(key=lambda r: -r[0])
+    out = []
+    for flow, block, data, near in rows[:n]:
+        where = "" if near is None else f", 내 상점까지 {near}칸"
+        out.append(Option(
+            f"survey:{block}",
+            f"{block} 조사 — 평균 유동 낮 {data['avgDay']} · 밤 {data['avgNight']}, 빈 땅 {data['vacantLots']}칸, "
+            f"평균 땅값 지수 {data['avgLand']}, 구역 {data['zones']}{where}",
+            Action("survey_block", {"block": block}, AP_SURVEY, 0),
+            {"블록": block, **data, "내 상점까지": near}))
+    return out + [HOLD]
+
+
+def cell_options(survey: dict, shops_xy: Sequence[tuple[int, int]], pb: Playbook, n: int = 3) -> list[Option]:
+    months = payback_months(pb)
+    cands = []
+    for c in survey.get("cells") or []:
+        tag = c.get("tag")
+        if tag not in ("vacant", "npc"):
+            continue
+        price = c["land"] * LAND_UNIT * (NPC_PREMIUM if tag == "npc" else 1)
+        if price > pb.max_land_price:
+            continue
+        xy = (c["x"], c["y"])
+        near = _nearest(xy, shops_xy)
+        if near is not None and near < pb.min_shop_distance:
+            continue
+        cands.append((c["day"] + c["night"], price, c, near))
+    cands.sort(key=lambda t: (-t[0], t[1]))
+    out = []
+    for flow, price, c, near in cands[:n]:
+        where = "" if near is None else f", 내 상점까지 {near}칸"
+        npc = " (NPC 칸, 1.5배)" if c["tag"] == "npc" else ""
+        out.append(Option(
+            f"buy:{c['x']},{c['y']}",
+            f"({c['x']},{c['y']}) 매입 ${price:,.0f}{npc} — 유동 낮 {c['day']} · 밤 {c['night']}{where}, "
+            f"가게 회수 약 {months:.1f}개월",
+            Action("buy_land", {"x": c["x"], "y": c["y"], "maxPrice": round(price * BUY_SLACK)}, AP_BUY, price),
+            {"값": price, "낮": c["day"], "밤": c["night"], "태그": c["tag"], "회수 개월": round(months, 2)}))
+    return out + [HOLD]
+
+
+def shop_config(building_id: int, catalog: dict, crew_max: int, pb: Playbook) -> dict:
+    base = {i["key"]: i["retailBase"] for i in catalog.get("items") or [] if i.get("retailBase") is not None}
+    items = [{"item": k, "price": round(base[k] * pb.shop_price_mul, 2)} for k in pb.shop_items if k in base]
+    if not items:
+        raise ValueError(f"카탈로그에 상점 품목이 하나도 없다: {pb.shop_items}")
+    return {"buildingId": building_id, "items": items, "autoBuy": True,
+            "crewTarget": pb.shop_crew_target or crew_max, "wageLevel": pb.shop_wage_level}

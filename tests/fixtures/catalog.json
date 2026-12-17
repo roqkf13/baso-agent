@@ -1,0 +1,6 @@
+{"items": [
+  {"key": "iron", "name": "철광석", "tier": 0, "basePrice": 100},
+  {"key": "cereal", "name": "시리얼", "retailBase": 8.0},
+  {"key": "cola", "name": "콜라", "retailBase": 3.43},
+  {"key": "chips", "name": "감자칩", "retailBase": 1.34}
+ ]}

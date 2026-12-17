@@ -1,0 +1,12 @@
+{"block": "D5",
+ "demographics": {"residents": 50000},
+ "topGroups": [{"group": "household", "mul": 1.27}],
+ "cells": [
+  {"x": 40, "y": 30, "land": 300, "day": 300, "night": 300, "tag": "road"},
+  {"x": 41, "y": 30, "land": 100, "day": 50, "night": 100, "tag": "vacant"},
+  {"x": 42, "y": 30, "land": 128, "day": 80, "night": 120, "tag": "npc"},
+  {"x": 43, "y": 30, "land": 200, "day": 150, "night": 150, "tag": "npc"},
+  {"x": 44, "y": 30, "land": 50, "day": 200, "night": 200, "tag": "owned"},
+  {"x": 49, "y": 39, "land": 60, "day": 140, "night": 140, "tag": "vacant"},
+  {"x": 47, "y": 38, "land": 90, "day": 70, "night": 80, "tag": "vacant"}
+ ]}
