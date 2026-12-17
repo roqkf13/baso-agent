@@ -46,10 +46,11 @@ def may_expand(s: Snapshot, net_30d: Mapping[tuple[int, int], float], pb: Playbo
     need_ap = AP_SURVEY + AP_BUY + AP_BUILD
     if s.ap_left < need_ap:
         return False, f"행동력 {s.ap_left} < {need_ap}(조사 · 매입 · 건설을 같은 날 끝내야 빈 땅 재산세가 안 붙는다)"
-    if s.buildings:  # 가동 초기 대신 이 관문 — 새 가게가 적자면 다음 확장을 멈춘다
-        total = sum(net_30d.values())
+    if shops:  # 가동 초기 대신 이 관문 — 새 가게가 적자면 다음 확장을 멈춘다. 의원 등 다른 시설 손익은 따로다
+        shop_xy = {(b.x, b.y) for b in shops}
+        total = sum(v for xy, v in net_30d.items() if xy in shop_xy)
         if total < pb.min_net_30d_to_expand:
-            return False, f"기존 시설 30일 순이익 합 {total:,.0f} < {pb.min_net_30d_to_expand:,.0f}"
+            return False, f"기존 상점 30일 순이익 합 {total:,.0f} < {pb.min_net_30d_to_expand:,.0f}"
     months = payback_months(pb)
     left = horizon_days / 30
     if months > left:

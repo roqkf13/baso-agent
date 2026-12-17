@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -37,14 +38,18 @@ def _brief(obj: Any, n: int = 300) -> str:
 class DecisionLog:
     """log/auto/<UTC 날짜>.jsonl 에 한 줄씩 덧붙이고 표준출력에도 한 줄. 공개 저장소에 올라가므로 비밀값을 넣지 않는다."""
 
-    def __init__(self, root: Path, clock: Callable[[], datetime] = _utcnow, scope: str | None = None):
+    def __init__(self, root: Path, clock: Callable[[], datetime] = _utcnow, scope: str | None = None,
+                 tag: str | None = None):
         """scope(리허설 · 본대회 · 직접)를 주면 모든 기록에 싣고, 「최근 결정」도 그 창 것만 읽는다 —
-        창마다 회사가 달라 다른 회사의 결정을 제 기억으로 읽지 않게(최종 검토 I2)."""
+        창마다 회사가 달라 다른 회사의 결정을 제 기억으로 읽지 않게(최종 검토 I2).
+        tag 를 주면 파일을 <날짜>-<tag>.jsonl 로 따로 쓴다 — 동시에 도는 두 작업이 같은 파일을 커밋하다 충돌하지 않게."""
         self.dir = Path(root) / "log" / "auto"
         self.clock = clock
         self.scope = scope
+        self.suffix = f"-{tag}.jsonl" if tag else ".jsonl"
         self._decisions: list[dict] = []
-        for f in sorted(self.dir.glob("*.jsonl"))[-2:]:
+        mine = re.compile(r"^\d{4}-\d{2}-\d{2}" + re.escape(self.suffix) + "$")
+        for f in sorted(p for p in self.dir.glob("*.jsonl") if mine.match(p.name))[-2:]:
             for line in f.read_text(encoding="utf-8").splitlines():
                 try:
                     rec = json.loads(line)
@@ -58,7 +63,7 @@ class DecisionLog:
         rec = {"t": now.isoformat(timespec="seconds"), "kind": kind,
                **({"scope": self.scope} if self.scope else {}), **fields}
         self.dir.mkdir(parents=True, exist_ok=True)
-        with open(self.dir / f"{now:%Y-%m-%d}.jsonl", "a", encoding="utf-8") as f:
+        with open(self.dir / f"{now:%Y-%m-%d}{self.suffix}", "a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False, default=str) + "\n")
         if kind == "decision":
             self._decisions.append(rec)

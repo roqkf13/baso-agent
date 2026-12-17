@@ -373,3 +373,32 @@ def test_finance_error_with_shops_defers_expansion(tmp_path):
     check = [r for r in records(tmp_path) if r["kind"] == "check"][-1]
     assert not check["ok"] and "재무" in check["why"]
     assert "survey_block" not in mutating(client)
+
+
+def test_log_tag_writes_separate_file_and_reads_own(tmp_path):
+    at = lambda d: (lambda: datetime(2026, 12, d, 2, 0, tzinfo=timezone.utc))
+    DecisionLog(tmp_path, clock=at(18), scope="리허설").write(
+        "decision", point="확장 블록", chosen=["hold"], reasons={}, source="haiku")
+    for d in (19, 20):
+        DecisionLog(tmp_path, clock=at(d), scope="실회사", tag="real").write(
+            "decision", point="유지", chosen=[], reasons={}, source="haiku")
+    names = sorted(p.name for p in (tmp_path / "log" / "auto").iterdir())
+    assert names == ["2026-12-18.jsonl", "2026-12-19-real.jsonl", "2026-12-20-real.jsonl"]
+    assert len(DecisionLog(tmp_path, clock=at(20), scope="리허설").recent()) == 1      # 실회사 파일이 뒤에 있어도
+    assert len(DecisionLog(tmp_path, clock=at(20), scope="실회사", tag="real").recent()) == 2
+
+
+def test_entry_resolves_token_scope_and_file():
+    import argparse
+    import run as entry
+    a = lambda **kw: argparse.Namespace(**{"direct": False, "real": False, **kw})
+    rehearsal = datetime(2026, 12, 18, 3, 0, tzinfo=timezone.utc)
+    main = datetime(2026, 12, 19, 2, 0, tzinfo=timezone.utc)
+    p = entry.resolve(a(), rehearsal, DEFAULT)
+    assert (p["env"], p["scope"], p["tag"]) == ("BASO_TOKEN_REHEARSAL", "리허설", None)
+    p = entry.resolve(a(real=True), main, DEFAULT)
+    assert (p["env"], p["scope"], p["tag"]) == ("BASO_MCP_TOKEN", "실회사", "real")
+    assert p["end"] == datetime(2026, 12, 19, 8, 0, tzinfo=timezone.utc)
+    assert entry.resolve(a(real=True), datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc), DEFAULT) is None
+    p = entry.resolve(a(direct=True), datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc), DEFAULT)
+    assert (p["env"], p["scope"], p["end"]) == ("BASO_MCP_TOKEN", "직접", None)

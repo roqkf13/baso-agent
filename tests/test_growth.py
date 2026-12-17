@@ -148,3 +148,11 @@ def test_cell_options_tell_land_is_valued_at_price():
     # 사고 나서 코드가 바로 짓는다는 것도 알려 준다 — 없으니 「매입 칸 자체는 순이익을 안 만든다」며 관망했다(재현)
     assert "사서 바로" in npc.summary and "짓" in npc.summary
     assert npc.data["매입 뒤"].startswith("같은 날")
+
+
+def test_may_expand_counts_only_shop_profit():
+    # 실제 회사(노을해파리제작소)는 의원 적자가 크다 — 상점 확장 여부는 상점 순이익으로 본다
+    clinic = building(id=2, type="clinic", x=44, y=48)
+    ok, why = may_expand(snap(buildings=[building(), clinic]), {(25, 31): 5_000, (44, 48): -39_000}, FAST,
+                         horizon_days=210)
+    assert ok, why
