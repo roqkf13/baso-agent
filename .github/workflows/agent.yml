@@ -4,7 +4,8 @@ name: 자동 운영
 # 평가용 토큰(AI 전용 회사) 운영은 run.py 에 남아 있지만 예약하지 않는다 — 사용자가 평가용 토큰을 쓰지 않기로 했다(2026-12-17).
 on:
   schedule:
-    - cron: "17 * * * *"      # 매시 17분(정각은 GitHub 혼잡으로 밀린다)
+    - cron: "7,22,37,52 * * * *"   # 15분마다 15분씩 — 끊기지 않게 이어 돈다(정각은 GitHub 혼잡으로 밀린다).
+                                   # 앞 실행이 아직 돌면 concurrency 로 기다렸다가 이어서 시작한다
     - cron: "1 1 19 12 *"     # 본대회 시작 직후(토 10:01 KST)
   workflow_dispatch:
     inputs:
@@ -40,7 +41,7 @@ jobs:
         env:
           BASO_MCP_TOKEN: ${{ secrets.BASO_MCP_TOKEN }}
           CLAUDE_API_KEY: ${{ secrets.CLAUDE_API_KEY }}
-          MINUTES: ${{ inputs.minutes || '15' }}
+          MINUTES: ${{ inputs.minutes || '14' }}
           DRY_RUN: ${{ inputs.dry_run && '--dry-run' || '' }}
         run: python run.py --real --minutes "$MINUTES" $DRY_RUN
       - name: 기록 커밋
