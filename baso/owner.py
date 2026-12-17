@@ -230,10 +230,10 @@ def serve_owner(client, writer, log):
         out, u = _write(writer, REPORT_TASK, {**ctx, "요청": req, "작성 방법": reqs.get("howTo")}, REPORT_SCHEMA, log)
         used = used + (u or Usage())
         rep = out or _fallback_report(ctx)
-        args = {"request_id": req.get("id"), "type": req.get("type") if req.get("type") in REPORT_TYPES else "status",
+        args = {"request_id": req.get("requestId"), "type": req.get("type") if req.get("type") in REPORT_TYPES else "status",
                 "title": _cut(rep["title"] or "보고서", 120), "summary": _cut(rep["summary"] or "-", MAX_SUMMARY),
                 "sections": [{k: v for k, v in s.items() if k in ("heading", "body", "table")} for s in rep["sections"][:20]]}
         res = client.call("submit_report", args, mutating=True)
-        log.write("owner", what="report", request_id=req.get("id"),
+        log.write("owner", what="report", request_id=req.get("requestId"),
                   report_id=(res or {}).get("reportId") if isinstance(res, dict) else None, source="haiku" if out else "rule")
     return used

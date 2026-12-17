@@ -99,7 +99,9 @@ QUIET = {"get_owner_messages": {"unread": [], "history": []}, "get_owner_request
 CONTEXT = {"get_status": status(), "get_economy": fixture("economy.json"),
            "get_facility_finance": {"facilities": [{"x": 25, "y": 31, "periodProfit": 5000}]}}
 MSG = {"unread": [{"id": 3, "body": "편의점 몇 개 지었어?"}], "history": []}
-REQ = {"requests": [{"id": 12, "type": "recommend", "guide": "다음 달 운영을 추천하라"}], "howTo": "submit_report 로"}
+# 실제 서버 모양(2026-12-17 get_owner_requests): 요청 번호 키는 id 가 아니라 requestId
+REQ = {"requests": [{"requestId": 12, "type": "recommend", "label": "운영추천", "note": None, "guide": "다음 달 운영을 추천하라"}],
+       "howTo": "submit_report 로"}
 
 
 def test_serve_owner_quiet_makes_no_more_calls(tmp_path):
