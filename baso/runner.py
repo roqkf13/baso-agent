@@ -14,6 +14,7 @@ from baso.decide import Decider, decide
 from baso.growth import AP_BUILD, block_options, cell_options, may_expand, payback_months, shop_config
 from baso.mcp import AuthError, ResultUnknown, ServerUnavailable, ToolError
 from baso.model import Action, Decision, Option, Snapshot, Usage
+from baso.owner import run_report
 from baso.playbook import Playbook
 from baso.rules import upkeep_options
 from baso.snapshot import net_30d_from, snapshot_from
@@ -48,6 +49,7 @@ class DecisionLog:
         self.scope = scope
         self.suffix = f"-{tag}.jsonl" if tag else ".jsonl"
         self._decisions: list[dict] = []
+        self.session: list[dict] = []     # 이 실행에서 쓴 기록 전부 — 끝날 때 주인 보고를 만든다
         mine = re.compile(r"^\d{4}-\d{2}-\d{2}" + re.escape(self.suffix) + "$")
         for f in sorted(p for p in self.dir.glob("*.jsonl") if mine.match(p.name))[-2:]:
             for line in f.read_text(encoding="utf-8").splitlines():
@@ -65,6 +67,7 @@ class DecisionLog:
         self.dir.mkdir(parents=True, exist_ok=True)
         with open(self.dir / f"{now:%Y-%m-%d}{self.suffix}", "a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False, default=str) + "\n")
+        self.session.append(rec)
         if kind == "decision":
             self._decisions.append(rec)
         print(self._line(rec), flush=True)
@@ -274,7 +277,7 @@ def tick(client, decider: Decider | None, pb: Playbook, log: DecisionLog, *, hor
         _expand(t, status, s, net, horizon)
     final = client.call("get_status") if t.acted and not dry_run else status
     company = final.get("company") or {}
-    log.write("tick", day=final["gameDate"]["dayIndex"], cash=company.get("cash"),
+    log.write("tick", day=final["gameDate"]["dayIndex"], cash=company.get("cash"), cash_start=s.cash,
               ap=(final.get("actionPoints") or {}).get("left"), acted=t.acted, llm_calls=t.usage.calls,
               input_tokens=t.usage.input_tokens, output_tokens=t.usage.output_tokens)
     return t.usage
@@ -350,11 +353,25 @@ def run(client, decider: Decider | None, pb: Playbook, log: DecisionLog, *, unti
             print(f"::warning::하이쿠 결정 {total.asked}번 중 {total.failed}번 실패 — 그만큼 규칙 기본값으로 운영", flush=True)
             if total.failed == total.asked and code == 0:
                 code = 1
+        if not dry_run and code != 2:
+            _report_to_owner(client, log)
         cost = total.input_tokens * PRICE_IN + total.output_tokens * PRICE_OUT
         log.write("end", ticks=ticks, llm_calls=total.calls, llm_asked=total.asked, llm_failed=total.failed,
                   input_tokens=total.input_tokens, output_tokens=total.output_tokens, cost_usd=cost, exit_code=code)
         _step_summary(ticks, total, cost, code)
     return code
+
+
+def _report_to_owner(client, log: DecisionLog) -> None:
+    """가이드: 무엇을 왜 했는지 주인에게 보고한다. 실제로 한 행동이 있을 때만, 실패해도 운영 결과는 그대로."""
+    rep = run_report(log.session)
+    if rep is None:
+        return
+    try:
+        res = client.call("submit_report", rep, mutating=True)
+        log.write("report", title=rep["title"], id=(res or {}).get("id") if isinstance(res, dict) else None)
+    except Exception as e:
+        log.write("error", where="submit_report", error=f"{type(e).__name__}: {str(e)[:300]}")
 
 
 class _WaitGaveUp(Exception):
