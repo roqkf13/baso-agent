@@ -1,4 +1,4 @@
-"""자동 운영 실행: python run.py [--minutes 50] [--once] [--dry-run] [--direct]
+"""자동 운영 실행: python run.py [--minutes 15] [--once] [--dry-run] [--direct]
 
 - 기본: 지금 시각이 플레이북의 시간 창(리허설 · 본대회) 안이면 그 창의 평가용 토큰(환경변수)으로 돈다. 창 밖이면 아무것도 안 하고 끝.
 - --real: 같은 시간 창 안에서 연결 토큰(BASO_MCP_TOKEN)의 실제 회사(본 랭킹)를 운영한다. 기록은 <날짜>-real.jsonl.
@@ -34,7 +34,7 @@ def resolve(a: argparse.Namespace, now: datetime, pb) -> dict | None:
 
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--minutes", type=float, default=50)
+    ap.add_argument("--minutes", type=float, default=15)
     ap.add_argument("--once", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--direct", action="store_true")

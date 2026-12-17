@@ -36,7 +36,7 @@ python baso_call.py survey_block '{"block":"E5"}' out.json   # 결과를 파일�
 - **무엇을 하나:** 편의점(소형, $30만)을 내 가게끼리 손님이 겹치지 않게(7칸 이상) 늘리고, 날마다 품목별 값을 「수요 ≈ 처리 한도」 쪽으로
   맞춘다(처리 한도에 막히고 수요가 넉넉하면 +5%, 처리 능력이 남으면 −3%, 기준가의 1.0~1.8배 안). 근거는 시험판 실험 3~7([log/2026-12-17.md](log/2026-12-17.md) 「플레이북 결정」).
 - **토큰을 아끼는 장치:** 물을 것이 관망뿐이면 묻지 않고, 하이쿠가 거절한 같은 질문은 5게임일 동안 다시 묻지 않는다. 결정 한 번 약 $0.0005~0.001.
-- **언제 도나:** `.github/workflows/agent.yml` 이 매시 17분에 50분씩 돈다. [`baso/playbook.py`](baso/playbook.py) 의 시간 창 안에서만 게임을 바꾼다 —
+- **언제 도나:** `.github/workflows/agent.yml` 이 매시 17분에 15분씩(게임 약 7일) 돈다. [`baso/playbook.py`](baso/playbook.py) 의 시간 창 안에서만 게임을 바꾼다 —
   리허설(~12/18 18:00 KST) · 본대회(12/19 10:00~17:00 KST). 창 밖이면 곧바로 끝난다.
 - **필요한 저장소 Secrets:** `BASO_MCP_TOKEN`(연결 토큰 — 웹에서 「토큰 다시 만들기」를 누르면 바꿔 넣는다), `CLAUDE_API_KEY`(없으면 하이쿠 대신 규칙 기본값으로 고른다). 기록은 `log/auto/<UTC 날짜>-real.jsonl`, `scope` 는 `실회사`.
 - **멈추기:** GitHub 의 Actions 화면 → 「자동 운영」 → `Disable workflow`.

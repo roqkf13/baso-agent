@@ -10,7 +10,7 @@ on:
     inputs:
       minutes:
         description: "운영 시간(분)"
-        default: "50"
+        default: "15"
       dry_run:
         description: "시험 모드(게임을 바꾸지 않음)"
         type: boolean
@@ -26,7 +26,7 @@ permissions:
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -40,7 +40,7 @@ jobs:
         env:
           BASO_MCP_TOKEN: ${{ secrets.BASO_MCP_TOKEN }}
           CLAUDE_API_KEY: ${{ secrets.CLAUDE_API_KEY }}
-          MINUTES: ${{ inputs.minutes || '50' }}
+          MINUTES: ${{ inputs.minutes || '15' }}
           DRY_RUN: ${{ inputs.dry_run && '--dry-run' || '' }}
         run: python run.py --real --minutes "$MINUTES" $DRY_RUN
       - name: 기록 커밋
