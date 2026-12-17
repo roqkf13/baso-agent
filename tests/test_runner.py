@@ -813,6 +813,36 @@ def test_bought_cell_is_not_offered_again_in_the_same_run(tmp_path):
     assert [p for p, _, _ in later.seen] == ["투자처"]                                # 남은 칸이 없어 매입 칸을 묻지 않는다
 
 
+def test_cell_the_server_will_not_sell_is_never_offered_again(tmp_path):
+    # 실제 회사(2026-12-17 21시): 지도(get_block)엔 지을 수 있다고 나온 (47,99)를 서버가 「바다와 도로는 살 수 없습니다」로
+    # 거절했다. 실행이 바뀌면(새 memo) 같은 칸이 또 1순위로 나와 하이쿠 호출과 하루를 버린다 — 기록으로 기억한다
+    measured(tmp_path)
+    log_at(tmp_path).write("strategy", day=60, author="시험", strategy={"방향": "시험", "빚 목표 비율": 0})
+    refuse = prod_client(buy_land=ToolError("invalid", "바다와 도로는 살 수 없습니다"))
+    tick(refuse, FakeDecider([("invest:ranch:large:poultry",), ("buy:1,31",)]), PROD, log_at(tmp_path), horizon_days=2000)
+    assert [r for r in records(tmp_path) if r["kind"] == "refused"][0]["x"] == 1
+    later = FakeDecider([("invest:ranch:large:poultry",)])
+    tick(prod_client(), later, PROD, log_at(tmp_path), horizon_days=2000, memo={})      # 다음 실행
+    assert [p for p, _, _ in later.seen] == ["투자처"]
+
+
+def test_refused_cells_survive_into_old_log_files(tmp_path):
+    at = lambda d: (lambda: datetime(2026, 12, d, 2, 0, tzinfo=timezone.utc))
+    old = DecisionLog(tmp_path, clock=at(1), scope="실회사", tag="real")
+    old.write("refused", x=47, y=99, reason="거절: 바다와 도로는 살 수 없습니다")
+    for d in (18, 19):   # 최근 두 날 파일만 전부 읽고, 그 앞은 시즌 내내 남는 종류만 읽는다
+        DecisionLog(tmp_path, clock=at(d), scope="실회사", tag="real").write("note", text="다른 날")
+    assert DecisionLog(tmp_path, clock=at(20), scope="실회사", tag="real").refused_land() == {(47, 99)}
+
+
+def test_money_refusal_is_not_remembered_as_unbuyable_land(tmp_path):
+    measured(tmp_path)
+    log_at(tmp_path).write("strategy", day=60, author="시험", strategy={"방향": "시험", "빚 목표 비율": 0})
+    broke = prod_client(buy_land=ToolError("invalid", "현금이 모자랍니다"))
+    tick(broke, FakeDecider([("invest:ranch:large:poultry",), ("buy:1,31",)]), PROD, log_at(tmp_path), horizon_days=2000)
+    assert [r for r in records(tmp_path) if r["kind"] == "refused"] == []
+
+
 def poultry_measured(tmp_path):
     log_at(tmp_path).write("measure", day=69, x=2, y=26, type="ranch", size="large", recipe="poultry", company="남",
                            companyId=40, revenue=578_000, profit=483_000, crew=30, daysWithData=30, asOfDay=69)

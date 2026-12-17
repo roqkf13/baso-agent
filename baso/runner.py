@@ -67,6 +67,7 @@ class DecisionLog:
         self._facilities: list[dict] = []     # 틱마다 시설별 상태(직원 · 어제 순이익) — 조정 전후를 견준다
         self._lesson: dict | None = None      # 가장 최근 되돌아보기(교훈 목록 전체)
         self._strategy: dict | None = None    # 가장 최근 운영 전략(처음엔 설계자, 그 뒤 하이쿠)
+        self._refused: set[tuple[int, int]] = set()   # 서버가 「살 수 없다」고 거절한 칸
         self.session: list[dict] = []     # 이 실행에서 쓴 기록 전부 — 끝날 때 주인 보고를 만든다
         mine = re.compile(r"^\d{4}-\d{2}-\d{2}" + re.escape(self.suffix) + "$")
         files = sorted(p for p in self.dir.glob("*.jsonl") if mine.match(p.name))
@@ -79,7 +80,7 @@ class DecisionLog:
                     continue
                 if scope is not None and rec.get("scope") != scope:
                     continue
-                if old and rec.get("kind") not in ("plan", "lesson", "strategy", "measure"):
+                if old and rec.get("kind") not in ("plan", "lesson", "strategy", "measure", "refused"):
                     continue
                 self._keep(rec)
 
@@ -108,9 +109,15 @@ class DecisionLog:
             self._lesson = rec
         elif kind == "strategy" and isinstance(rec.get("strategy"), dict):
             self._strategy = rec
+        elif kind == "refused" and isinstance(rec.get("x"), int) and isinstance(rec.get("y"), int):
+            self._refused.add((rec["x"], rec["y"]))
 
     def measures(self) -> list[dict]:
         return list(self._measures)
+
+    def refused_land(self) -> set[tuple[int, int]]:
+        """서버가 「살 수 없다」고 거절한 칸 — 지도엔 지을 수 있다고 나와도 다시 내지 않는다."""
+        return set(self._refused)
 
     def plan_at(self, x: int, y: int) -> dict | None:
         return self._plans.get((x, y))
@@ -675,7 +682,8 @@ def _produce(t: _Tick, status: dict, s: Snapshot, net: dict, horizon: int, plan:
         if got:
             blocks[b] = got
     cells = land_options(blocks, overview, plan.spec, plan.name, plan.cost, plan.est_month, t.pb)
-    cells = [o for o in cells if o.id not in t.memo["skip"]]
+    refused = {f"buy:{x},{y}" for x, y in t.log.refused_land()}
+    cells = [o for o in cells if o.id not in t.memo["skip"] and o.id not in refused]
     if not any(o.action for o in cells):
         t.log.write("note", text=f"{plan.name}을 지을 땅 후보가 관문 근처 {len(blocks)}블록에 없다(값 · 태그)")
         return
@@ -691,6 +699,10 @@ def _produce(t: _Tick, status: dict, s: Snapshot, net: dict, horizon: int, plan:
                 recipe=plan.spec.recipe, cost=plan.cost, day=s.day_index, est_month=plan.est_month)
     t.memo["skip"].add(cell.id)   # 샀든 거절됐든 이번 실행에선 다시 내지 않는다(블록 지도는 실행 내내 캐시)
     if t.do(cell.action) is None:
+        last = t.log.session[-1] if t.log.session else {}
+        err = str(last.get("error") or "")
+        if not t.dry_run and last.get("kind") == "action" and "살 수 없" in err:   # 바다 · 도로 등 — 돈 · 값 거절은 아니다
+            t.log.write("refused", x=x, y=y, reason=err[:200])
         return
     t.settle()
 

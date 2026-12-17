@@ -221,10 +221,13 @@ def scout_options(ranking: Mapping, world: Mapping, me: int | None, prefer: Sequ
     company = {c["id"]: c for c in order}
     have = {(m.get("type"), m.get("size")) for m in fresh_measures(measures, day, pb)
             if (m.get("daysWithData") or 0) >= pb.measure_min_days}
+    # 방금 조사한 시설은 실적이 덜 쌓였어도(지은 지 며칠) 다시 조사하지 않는다 — 같은 종류의 다른 시설을 본다
+    recent = {(m.get("x"), m.get("y")) for m in measures
+              if isinstance(m.get("day"), int) and day - m["day"] < pb.rescout_days}
     first = set(prefer)
     cands = sorted((b for b in world.get("buildings") or []
                     if b.get("companyId") in pos and not b.get("closed") and b.get("type") != "shop"
-                    and (b.get("type"), b.get("size")) not in have),
+                    and (b.get("type"), b.get("size")) not in have and (b.get("x"), b.get("y")) not in recent),
                    key=lambda b: (b.get("type") not in first, pos[b["companyId"]], b.get("id", 0)))
     out, seen = [], set()
     for b in cands:

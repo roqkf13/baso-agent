@@ -63,6 +63,7 @@ class Playbook:
     history_days: int = 8                    # 유지 선택지 · 되돌아보기에 날마다 보여 주는 시설별 최근 날 수
     history_span_days: int = 30              # 직원 목표를 바꾼 날 · 방향 바뀜을 세는 기간 — 오르내림 주기가 열흘 안팎(2026-12-17)
     max_lessons: int = 8                     # 하이쿠가 남기는 교훈 수 상한
+    rescout_days: int = 30                   # 조사한 시설은 이 일수 안에 다시 조사하지 않는다(실적 30일이 다시 쌓일 때쯤)
     strategy_every_days: int = 20            # 전략 점검(하이쿠가 운영 전략을 다시 씀) 간격(게임 일) — 실제 약 40분
     max_debt_ratio: float = 0.5              # 빚 상한: 땅 · 건물 평가 대비(서버 담보 한도보다 작으면 이것). 전략의 빚 목표는 이 안에서
     loan_step: float = 5_000_000             # 한 번에 빌리는 상한

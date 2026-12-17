@@ -130,6 +130,15 @@ def test_scout_options_skip_kinds_already_measured():
     assert [o.id for o in opts] == ["scout:14,26"]
 
 
+def test_scout_does_not_resurvey_a_facility_it_just_surveyed():
+    # 실제 회사(2026-12-17): 지은 지 며칠 된 과수원(실적 4~7일)을 「실측 없음」으로 보고 날마다 다시 조사했다(행동력 낭비)
+    young = [measure(20, 24, "plastic_surgery", "large", -7_562, day=195) | {"daysWithData": 4}]
+    opts = scout_options(RANKING, WORLD, 61, [], young, 200, PB)
+    assert [o.id for o in opts] == ["scout:21,24", "scout:14,26"]                               # 같은 종류의 다른 시설
+    later = scout_options(RANKING, WORLD, 61, [], young, 195 + PB.rescout_days, PB)
+    assert "scout:20,24" in [o.id for o in later]                                               # 실적이 쌓였을 때쯤 다시
+
+
 def test_measure_from_survey_result():
     res = {"x": 20, "y": 24, "type": "plastic_surgery", "company": "새벽풍차공방", "companyId": 50, "size": "large",
            "asOfDay": 165, "revenue": 1339897, "profit": 388863, "daysWithData": 30, "crew": 13, "note": "…"}
