@@ -18,8 +18,8 @@
 
 ```bash
 export BASO_MCP_TOKEN=lnk_...        # 게임 웹 「에이전트 연결」 창의 연결 토큰(또는 이 폴더의 .env 에 BASO_MCP_TOKEN=...)
-python -I baso_call.py get_status '{}'
-python -I baso_call.py survey_block '{"block":"E5"}' out.json   # 결과를 파일로
+python baso_call.py get_status '{}'
+python baso_call.py survey_block '{"block":"E5"}' out.json   # 결과를 파일로
 ```
 
 - 게임 서버 앞의 Cloudflare가 파이썬 기본 User-Agent를 막아서(403, error code 1010) 스크립트가 User-Agent를 직접 붙인다.
