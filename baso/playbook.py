@@ -33,10 +33,10 @@ class Playbook:
     clinic_wage_while_hiring: float = 1.3     # 실측: 1.1 은 약 5일에 1명, 1.3 은 약 10일에 3명
     # 투자처 — 하이쿠가 이 후보 가운데 업종 · 규모를 고른다(비우면 위의 상점 한 가지만 짓는 옛 흐름).
     # 코드가 짓고 돌릴 수 있는 종류만 둔다: 상점(품목 · 값 설정), 비급여 의료(인원 · 임금 설정). 의원(급여)은 MCP build 가 막혀 뺐다.
+    # 2026-12-17 21시: 의료(미용 · 성형)를 뺐다 — 도시 수요를 이미 플레이어가 거의 다 받는다(미용 1,722명 중 1,415,
+    # 성형 90명 중 81). 운영 전략(1차 생산 중심)을 코드에 넣는 동안 현금을 새 의료 시설에 묶지 않는다.
     invest_specs: tuple[tuple[str, str, str], ...] = (
         ("shop", "convenience", "small"), ("shop", "mart", "small"),
-        ("beauty_clinic", "", "small"), ("beauty_clinic", "", "medium"), ("beauty_clinic", "", "large"),
-        ("plastic_surgery", "", "small"), ("plastic_surgery", "", "medium"), ("plastic_surgery", "", "large"),
     )
     invest_max_cash_share: float = 0.5       # 한 번 투자(건설비 + 땅 상한)는 예비금을 뺀 현금의 이 비율까지
     measure_max_age_days: int = 90           # 다른 회사 시설 조사 결과를 실측으로 쓰는 기간(게임 일)
