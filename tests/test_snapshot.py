@@ -1,0 +1,29 @@
+from baso.snapshot import snapshot_from
+from tests.fakes import fixture
+
+
+def test_snapshot_reads_company_cash_ap_and_buildings():
+    s = snapshot_from(fixture("status.json"), fixture("economy.json"))
+    assert (s.season_id, s.day_index, s.company_id, s.cash, s.ap_left) == (2, 69, 61, 25055507, 10)
+    clinic, mart = s.buildings
+    assert (clinic.type, clinic.missed_patients, clinic.crew_actual, clinic.wage_level, clinic.ramp_days_left) == ("clinic", 533, 4, 1.1, 35)
+    assert clinic.item_count == 0
+    assert (mart.type, mart.x, mart.y, mart.item_count, mart.cap_limited_items, mart.auto_buy) == ("shop", 25, 31, 6, 6, True)
+    assert (mart.crew_min, mart.crew_max, mart.crew_target) == (5, 23, 5)
+    assert mart.missed_patients == 0
+
+
+def test_snapshot_company_none_when_status_company_null():
+    status = fixture("status.json")
+    status["company"] = None
+    s = snapshot_from(status, None)
+    assert s.company_id is None and s.cash == 0 and s.buildings == ()
+
+
+def test_snapshot_tolerates_missing_reports_and_ramp():
+    eco = fixture("economy.json")
+    eco["reports"] = {}
+    eco["buildings"][1]["ramp"] = None
+    s = snapshot_from(fixture("status.json"), eco)
+    assert s.buildings[1].cap_limited_items == 0 and s.buildings[1].ramp_days_left == 0
+    assert s.buildings[0].missed_patients == 0

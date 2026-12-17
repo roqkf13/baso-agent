@@ -1,0 +1,5 @@
+{"season": {"id": 2, "endsAt": "2026-12-21T00:00:00.000Z", "secondsToEnd": 325198, "fullDaysLeft": 2709},
+ "gameDate": {"year": 2026, "month": 3, "day": 10, "isDay": false, "dayIndex": 69, "secondsToNextDay": 36, "secondsToMonthlySettlement": 2436},
+ "company": {"id": 61, "name": "시험회사", "cash": 25055507, "color": "#CA8A04"},
+ "actionPoints": {"dayIndex": 69, "used": 0, "max": 10, "left": 10, "msToRecharge": 24387},
+ "autonomy": {"level": "full"}}

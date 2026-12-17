@@ -1,0 +1,20 @@
+{"buildings": [
+  {"id": 1787, "x": 44, "y": 48, "type": "clinic", "size": "medium", "items": [], "recipe": null, "autoSell": false,
+   "ramp": {"efficiency": 0.767, "opexMul": 1.292, "daysLeft": 35},
+   "crew": {"job": "doctor", "min": 3, "max": 5, "target": 5, "actual": 4, "wageLevel": 1.1}},
+  {"id": 1797, "x": 25, "y": 31, "type": "shop", "size": "small", "format": "mart", "autoBuy": true, "maxItems": 6,
+   "items": [{"item": "cereal", "price": 8.5}, {"item": "cooking_oil", "price": 7.25}, {"item": "cola", "price": 3.6},
+             {"item": "cookie", "price": 7.1}, {"item": "chips", "price": 1.4}, {"item": "detergent", "price": 14.0}],
+   "ramp": {"efficiency": 0.693, "opexMul": 1.383, "daysLeft": 23},
+   "crew": {"job": "retail", "min": 5, "max": 23, "target": 5, "actual": 5, "wageLevel": 1}}
+ ],
+ "reports": {"daily": {"dayIndex": 68,
+   "notes": ["(44, 48) 현장 인원 1명 채용 비용", "(44, 48) 의원: 처리 한도를 넘은 환자 533명을 놓침(의사를 늘리면 받음)"],
+   "shopStats": {"25,31": {
+     "cereal": {"demand": 1995, "cap": 109, "sold": 109, "limitedBy": "cap"},
+     "cooking_oil": {"demand": 357, "cap": 20, "sold": 20, "limitedBy": "cap"},
+     "cola": {"demand": 4762, "cap": 261, "sold": 261, "limitedBy": "cap"},
+     "cookie": {"demand": 2555, "cap": 140, "sold": 140, "limitedBy": "cap"},
+     "chips": {"demand": 1981, "cap": 110, "sold": 110, "limitedBy": "cap"},
+     "detergent": {"demand": 335, "cap": 19, "sold": 19, "limitedBy": "cap"}}}},
+  "monthly": {"dayIndex": 59, "items": []}}}

@@ -1,0 +1,77 @@
+"""판단에 쓰는 데이터 — 게임 응답 모양을 모른다(번역은 snapshot.py)."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+
+@dataclass(frozen=True)
+class Building:
+    id: int
+    type: str
+    x: int
+    y: int
+    size: str
+    crew_min: int
+    crew_max: int
+    crew_target: int
+    crew_actual: int
+    wage_level: float
+    auto_buy: bool | None
+    item_count: int
+    cap_limited_items: int      # 상점: 어제 처리 한도(cap)에 막힌 품목 수
+    missed_patients: int        # 의원: 어제 놓친 환자 수
+    ramp_days_left: int
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    season_id: int
+    day_index: int
+    company_id: int | None
+    cash: float
+    ap_left: int
+    buildings: tuple[Building, ...] = ()
+
+    def shops(self) -> list[Building]:
+        return [b for b in self.buildings if b.type == "shop"]
+
+
+@dataclass(frozen=True)
+class Action:
+    tool: str
+    args: dict
+    ap: int = 0
+    cost: float = 0
+
+
+@dataclass(frozen=True)
+class Option:
+    id: str
+    summary: str                # 근거 수치를 담은 한국어 한 줄
+    action: Action | None       # None = 관망
+    data: dict = field(default_factory=dict)
+
+
+HOLD = Option("hold", "관망 — 이번에는 아무것도 하지 않는다", None, {})
+
+
+@dataclass(frozen=True)
+class Usage:
+    calls: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+
+    def __add__(self, other: "Usage") -> "Usage":
+        return Usage(self.calls + other.calls, self.input_tokens + other.input_tokens,
+                     self.output_tokens + other.output_tokens)
+
+
+@dataclass(frozen=True)
+class Decision:
+    point: str
+    chosen: tuple[str, ...]
+    reasons: dict
+    rejected: dict
+    observation: str
+    source: str                 # "haiku" | "rule: <이유>"
+    usage: Usage = Usage()
