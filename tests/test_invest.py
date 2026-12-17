@@ -139,13 +139,24 @@ def test_measure_from_survey_result():
     assert measure_from("text", 1) is None and measure_from({"x": 1}, 1) is None
 
 
-def test_invest_options_wait_for_ramping_medical_of_same_kind():
-    # 의사는 모자라고 수요는 나눠 갖는다 — 새 클리닉의 실측이 나오기 전에 같은 종류를 겹쳐 짓지 않는다
-    ramping = Building(id=9, type="beauty_clinic", x=50, y=50, size="large", crew_min=3, crew_max=12, crew_target=12,
-                       crew_actual=2, wage_level=1.3, auto_buy=None, item_count=0, cap_limited_items=0,
-                       missed_patients=0, ramp_days_left=20)
+def clinic(actual, ramp=60, cmin=6):
+    return Building(id=9, type="beauty_clinic", x=50, y=50, size="large", crew_min=cmin, crew_max=10, crew_target=10,
+                    crew_actual=actual, wage_level=1.3, auto_buy=None, item_count=0, cap_limited_items=0,
+                    missed_patients=0, ramp_days_left=ramp)
+
+
+def test_invest_options_wait_until_same_kind_medical_reaches_minimum_crew():
+    # 의사는 모자란다 — 먼저 지은 같은 종류가 최소 인원을 못 채웠으면 겹쳐 짓지 않는다(실제 회사: 지은 날 의사 0/10)
     ms = [measure(14, 26, "beauty_clinic", "large", 221_390)]
-    opts, excluded = invest_options([BEAUTY_S, BEAUTY_L, PLASTIC_L], RULES, snap(buildings=[ramping]), {}, ms, PB,
-                                    horizon_days=2000)
+    opts, excluded = invest_options([BEAUTY_S, BEAUTY_L, PLASTIC_L], RULES, snap(buildings=[clinic(actual=2)]), {}, ms,
+                                    PB, horizon_days=2000)
     assert [o.id for o in opts] == ["invest:plastic_surgery:large", "hold"]
-    assert "가동 초기" in excluded["beauty_clinic:large"] and "가동 초기" in excluded["beauty_clinic:small"]
+    assert "최소 인원 2/6" in excluded["beauty_clinic:large"] and "beauty_clinic:small" in excluded
+
+
+def test_invest_options_allow_same_kind_once_minimum_crew_is_hired_even_while_ramping():
+    # 가동 초기는 약 90게임일(실제 3시간) — 그동안 내내 막으면 현금이 논다. 막을 이유는 「의사를 못 구하는 것」이다
+    ms = [measure(14, 26, "beauty_clinic", "large", 221_390)]
+    opts, excluded = invest_options([BEAUTY_L], RULES, snap(buildings=[clinic(actual=6, ramp=80)]), {}, ms, PB,
+                                    horizon_days=2000)
+    assert [o.id for o in opts] == ["invest:beauty_clinic:large", "hold"] and excluded == {}

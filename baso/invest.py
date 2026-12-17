@@ -80,7 +80,7 @@ def invest_options(specs: Sequence[Spec], rules: Mapping, s: Snapshot, net_30d: 
                    measures: Sequence[dict], pb: Playbook, horizon_days: int,
                    market: Mapping | None = None) -> tuple[list[Option], dict[str, str]]:
     """후보(실측 월 수익률 높은 순 → 실측 없음 → 적자) + 관망, 그리고 코드가 뺀 후보와 이유.
-    코드가 빼는 것은 안전 한도뿐이다: 예비금 · 한 번 투자 상한 · 상점 수 상한 · 같은 종류 의료 시설 가동 초기 ·
+    코드가 빼는 것은 안전 한도뿐이다: 예비금 · 한 번 투자 상한 · 상점 수 상한 · 같은 종류 의료 시설이 최소 인원 미달 ·
     실측 회수 기간 > 남은 기간."""
     free = s.cash - pb.cash_reserve
     budget = max(0.0, free) * pb.invest_max_cash_share
@@ -94,10 +94,11 @@ def invest_options(specs: Sequence[Spec], rules: Mapping, s: Snapshot, net_30d: 
         if sp.type == "shop" and n_shops >= pb.max_shops:
             excluded[sp.key] = f"상점 수 {n_shops} ≥ 상한 {pb.max_shops}"
             continue
-        ramping = sum(1 for b in s.buildings if b.type == sp.type and b.ramp_days_left > 0)
-        if sp.type in MEDICAL and ramping >= pb.max_ramping_medical:
-            excluded[sp.key] = (f"같은 종류 가동 초기 {ramping}곳 — 의사는 모자라고 수요는 나눠 갖는다. "
-                                f"그 실측이 나오기 전에는 겹쳐 짓지 않는다")
+        short = [b for b in s.buildings if b.type == sp.type and b.crew_actual < b.crew_min]
+        if sp.type in MEDICAL and len(short) >= pb.max_understaffed_medical:
+            where = ", ".join(f"({b.x},{b.y}) 최소 인원 {b.crew_actual}/{b.crew_min}" for b in short)
+            excluded[sp.key] = (f"같은 종류 {where} — 의사 · 전문의는 시장에 모자란다. 먼저 지은 곳이 "
+                                f"최소 인원을 채워 사람을 구할 수 있다는 게 보일 때까지 겹쳐 짓지 않는다")
             continue
         if cost + pb.max_land_price > budget:
             excluded[sp.key] = (f"건설비 ${cost:,.0f} + 땅 상한 ${pb.max_land_price:,.0f} > 예비금 뺀 현금 "

@@ -106,3 +106,9 @@ def test_system_prompt_explains_investment_choice():
     for phrase in ("투자처", "월 수익률", "시장 조사", "도시 밖으로 감", "한 가지 수익원", "작은 규모"):
         assert phrase in SYSTEM, phrase
     assert "AI 전용" not in SYSTEM     # 실제 회사에는 주인이 있다
+
+
+def test_system_prompt_weighs_idle_cash_against_build_loss():
+    # 첫 실전(2026-12-17): 「유휴 현금은 가치를 늘리지 않는다」만 보고 남는 수요 17명인 성형외과를 지었다 — 반대쪽 무게도 적는다
+    from baso.llm import SYSTEM
+    assert "현금으로 두는 것보다 나쁘다" in SYSTEM and "관망도" in SYSTEM

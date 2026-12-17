@@ -45,7 +45,8 @@ class Playbook:
     scout_options_n: int = 4                 # 시장 조사 선택지 수
     scout_max: int = 2                       # 하루에 조사하는 시설 수(행동력 2씩)
     min_clinic_distance: int = 10            # 내 같은 종류 의료 시설끼리 거리(한 블록)
-    max_ramping_medical: int = 1             # 같은 종류 의료 시설이 이만큼 가동 초기면 그 종류는 실측이 나올 때까지 더 짓지 않는다
+    max_understaffed_medical: int = 1        # 같은 종류 의료 시설이 이만큼 최소 인원 미달이면 그 종류는 더 짓지 않는다
+                                             # (가동 초기 약 90게임일 내내 막으면 현금이 논다 — 막을 이유는 의사를 못 구하는 것, 2026-12-17)
     windows: tuple[tuple[str, str, str, str], ...] = (   # (이름, 시작 UTC, 끝 UTC, 토큰 환경변수)
         ("리허설", "2026-12-17T00:00:00Z", "2026-12-18T09:00:00Z", "BASO_TOKEN_REHEARSAL"),
         ("본대회", "2026-12-19T01:00:00Z", "2026-12-19T08:00:00Z", "BASO_TOKEN_MAIN"),
