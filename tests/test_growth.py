@@ -135,3 +135,16 @@ def test_default_playbook_is_convenience_from_experiments():
 def test_may_expand_false_while_bought_land_unbuilt():
     ok, why = may_expand(snap(), {}, FAST, horizon_days=210, idle_lots=1)
     assert not ok and "못 지은" in why
+
+
+def test_cell_options_tell_land_is_valued_at_price():
+    # 리허설 실측(2026-12-17): NPC 칸 6개 매입가 합 2,919,901 → 랭킹의 땅 평가 2,959,885 — 웃돈도 가치에 그대로 들어간다.
+    # 이 사실이 없으니 하이쿠가 「1.5배 값을 정당화할 근거가 없다」며 관망을 되풀이했다.
+    npc = cell_options(fixture("survey.json"), [MART, (61, 45)], PB)[0]
+    assert npc.data["짓는 순간 가치 손실"] == 0.2 * PB.shop_cost
+    assert npc.data["가게 월 순이익 추정"] == PB.est_shop_net_per_month
+    assert "산 값" in npc.data["땅 평가"]
+    assert "평가도 그 값" in npc.summary
+    # 사고 나서 코드가 바로 짓는다는 것도 알려 준다 — 없으니 「매입 칸 자체는 순이익을 안 만든다」며 관망했다(재현)
+    assert "사서 바로" in npc.summary and "짓" in npc.summary
+    assert npc.data["매입 뒤"].startswith("같은 날")

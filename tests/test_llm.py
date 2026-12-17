@@ -88,3 +88,8 @@ def test_make_decider_none_without_key():
     assert make_decider({}) is None
     assert make_decider({"CLAUDE_API_KEY": "  "}) is None
     assert isinstance(make_decider({"CLAUDE_API_KEY": "sk-ant-x"}), HaikuDecider)
+
+
+def test_system_prompt_says_land_is_value_neutral():
+    from baso.llm import SYSTEM
+    assert "땅은 산 값" in SYSTEM and "NPC" in SYSTEM

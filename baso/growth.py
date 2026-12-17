@@ -101,13 +101,17 @@ def cell_options(survey: dict, shops_xy: Sequence[tuple[int, int]], pb: Playbook
     out = []
     for flow, price, c, near in cands[:n]:
         where = "" if near is None else f", 내 상점까지 {near}칸"
-        npc = " (NPC 칸, 1.5배)" if c["tag"] == "npc" else ""
+        npc = " (NPC 칸 — 값 1.5배, 평가도 그 값)" if c["tag"] == "npc" else ""
         out.append(Option(
             f"buy:{c['x']},{c['y']}",
-            f"({c['x']},{c['y']}) 매입 ${price:,.0f}{npc} — 유동 낮 {c['day']} · 밤 {c['night']}{where}, "
-            f"가게 회수 약 {months:.1f}개월",
+            f"({c['x']},{c['y']}) 땅 ${price:,.0f}{npc}을 사서 바로 {pb.shop_kind} 짓기(건설비 ${pb.shop_cost:,.0f}) — "
+            f"유동 낮 {c['day']} · 밤 {c['night']}{where}, 가게 월 순이익 추정 ${pb.est_shop_net_per_month:,.0f}, "
+            f"회수 약 {months:.1f}개월",
             Action("buy_land", {"x": c["x"], "y": c["y"], "maxPrice": round(price * BUY_SLACK)}, AP_BUY, price),
-            {"값": price, "낮": c["day"], "밤": c["night"], "태그": c["tag"], "회수 개월": round(months, 2)}))
+            {"값": price, "낮": c["day"], "밤": c["night"], "태그": c["tag"], "회수 개월": round(months, 2),
+             "매입 뒤": f"같은 날 코드가 {pb.shop_kind} {pb.shop_size}를 짓고 품목 · 값을 설정한다(행동력 4 추가)",
+             "짓는 순간 가치 손실": 0.2 * pb.shop_cost, "가게 월 순이익 추정": pb.est_shop_net_per_month,
+             "땅 평가": "산 값 그대로 기업 가치에 들어간다(리허설 실측) — 땅값은 손실이 아니고 재산세만 든다"}))
     return out + [HOLD]
 
 
