@@ -10,11 +10,12 @@
 | [DESIGN.md](DESIGN.md) | 왜 · 무엇을 · 어떤 방식으로(반복은 규칙 코드, 판단만 LLM) |
 | [RULES.md](RULES.md) | 게임 규칙 중 판단에 쓰는 것만 요약(시즌 2 수치) |
 | [log/](log/) | 운영 기록 — 판단 · 근거 · 관찰 · 정정 |
+| [baso/](baso/) | 자동 운영 코드 — `runner.py`(한 틱의 순서) · `growth.py` · `rules.py`(선택지) · `llm.py`(하이쿠) · `playbook.py`(수치 · 시간 창) |
 | [bug_report_2026-12-17_clinic_kind.md](bug_report_2026-12-17_clinic_kind.md) | 찾은 게임 서버 버그(MCP로 의원을 못 짓는 문제) |
 
 ## 돌리기
 
-파이썬 표준 라이브러리만 쓴다.
+게임 호출(`baso_call.py` · `baso/mcp.py`)은 파이썬 표준 라이브러리만 쓴다. 하이쿠 호출만 `anthropic` 패키지가 필요하다(`requirements.txt`).
 
 ```bash
 export BASO_MCP_TOKEN=lnk_...        # 게임 웹 「에이전트 연결」 창의 연결 토큰(또는 이 폴더의 .env 에 BASO_MCP_TOKEN=...)
@@ -25,10 +26,42 @@ python baso_call.py survey_block '{"block":"E5"}' out.json   # 결과를 파일�
 - 게임 서버 앞의 Cloudflare가 파이썬 기본 User-Agent를 막아서(403, error code 1010) 스크립트가 User-Agent를 직접 붙인다.
 - 서버가 가끔 502를 돌려준다 — 잠시 뒤 다시 부르면 된다.
 
-## GitHub Actions
+## 자동 운영(본대회)
 
-- 저장소 Secrets 에 `BASO_MCP_TOKEN` 을 넣는다. 토큰은 저장소 파일에 넣지 않는다.
-- `게임 서버 연결 확인` 작업(수동 실행)으로 GitHub 서버에서 게임에 닿는지 본다.
+평가용 토큰(`agt_…`)마다 AI 전용 회사가 하나 생긴다. 이 에이전트는 사람 개입 없이 그 회사를 운영한다.
+
+- **누가 무엇을 하나:** 코드가 게임 상태를 읽어 선택지(근거 수치 포함)를 만들고, **하이쿠(`claude-haiku-5-5`)가 그중에서 고르고 이유를 남긴다.**
+  실행은 코드가 하고, 게임을 바꾸는 도구는 다섯 개(`create_company` · `survey_block` · `buy_land` · `build` · `configure_building`)만 부른다.
+  예비 현금 · 회수 기간(짓는 순간 빠지는 건설비 20% 를 남은 기간 안에 되찾는가) 같은 안전 한도는 코드가 먼저 걸러서, 넘는 선택지는 하이쿠에게 가지 않는다.
+- **언제 도나:** `.github/workflows/agent.yml` 이 매시 17분에 50분씩 돈다. [`baso/playbook.py`](baso/playbook.py) 의 시간 창 안에서만 게임을 바꾼다 —
+  리허설(~12/18 18:00 KST, `BASO_TOKEN_REHEARSAL`) · 본대회(12/19 10:00~17:00 KST, `BASO_TOKEN_MAIN`). 창 밖이면 곧바로 끝난다.
+- **필요한 저장소 Secrets:** `BASO_TOKEN_REHEARSAL` · `BASO_TOKEN_MAIN`(평가용 토큰), `CLAUDE_API_KEY`(없으면 하이쿠 대신 규칙 기본값으로 고른다).
+- **멈추기:** GitHub 의 Actions 화면 → 「자동 운영」 → `Disable workflow`.
+- **직접 돌려 보기:**
+  ```bash
+  python -m pip install -r requirements.txt pytest && python -m pytest -q
+  python run.py --direct --once --dry-run    # 연결 토큰(BASO_MCP_TOKEN) 회사로 한 번, 게임은 안 바꾼다
+  ```
+
+### 기록 읽기
+
+판단마다 `log/auto/<UTC 날짜>.jsonl` 에 한 줄씩 남고, 작업이 끝나면 저장소에 커밋된다. 강의 평가 순서(본 데이터 → 검토한 선택지 → 고른 이유 → 도구 호출) 그대로다.
+
+| kind | 내용 |
+|---|---|
+| `start` · `end` | 실행 설정 · 틱 수 · 하이쿠 호출 수 · 입력/출력 토큰 · 추정 비용 |
+| `check` | 확장 허가 여부와 걸린 조건(수치) |
+| `decision` | `data`(본 상황) · `options`(검토한 선택지) · `chosen` · `reasons` · `rejected` · `observation` · `source`(`haiku` 또는 `rule: <이유>`) · `usage`(토큰) |
+| `action` | 부른 도구 · 인자 · 결과 또는 오류 |
+| `tick` | 하루 끝의 날짜 · 현금 · 행동력 · 한 일 수 · 토큰 |
+
+```bash
+jq -c 'select(.kind=="decision") | {point, chosen, source, reasons}' log/auto/*.jsonl
+```
+
+## GitHub Actions — 연결 확인
+
+- `게임 서버 연결 확인` 작업(수동 실행)으로 GitHub 서버에서 게임에 닿는지 본다(Secrets 의 `BASO_MCP_TOKEN` 사용). 토큰은 저장소 파일에 넣지 않는다.
 
 ## 올리지 않는 것
 

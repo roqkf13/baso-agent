@@ -1,0 +1,55 @@
+name: 자동 운영
+
+# 시간 창(리허설 · 본대회) 밖이면 run.py 가 곧바로 끝난다 — 예약은 매시 돌아도 창 안에서만 게임을 바꾼다.
+on:
+  schedule:
+    - cron: "17 * * * *"      # 매시 17분(정각은 GitHub 혼잡으로 밀린다)
+    - cron: "1 1 19 12 *"     # 본대회 시작 직후(토 10:01 KST)
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: "운영 시간(분)"
+        default: "50"
+      dry_run:
+        description: "시험 모드(게임을 바꾸지 않음)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: baso-agent
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 설치
+        run: python -m pip install -q -r requirements.txt pytest
+      - name: 테스트(실패하면 운영하지 않는다)
+        run: python -m pytest -q
+      - name: 운영
+        env:
+          BASO_TOKEN_REHEARSAL: ${{ secrets.BASO_TOKEN_REHEARSAL }}
+          BASO_TOKEN_MAIN: ${{ secrets.BASO_TOKEN_MAIN }}
+          CLAUDE_API_KEY: ${{ secrets.CLAUDE_API_KEY }}
+          MINUTES: ${{ inputs.minutes || '50' }}
+          DRY_RUN: ${{ inputs.dry_run && '--dry-run' || '' }}
+        run: python run.py --minutes "$MINUTES" $DRY_RUN
+      - name: 기록 커밋
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add log/auto 2>/dev/null || true
+          if git diff --cached --quiet; then echo "기록 변화 없음"; exit 0; fi
+          git commit -q -m "운영 기록 $(date -u '+%F %H:%M') UTC"
+          for i in 1 2 3; do git pull -q --rebase && git push -q && exit 0; sleep 5; done
+          exit 1
