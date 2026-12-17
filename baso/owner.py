@@ -42,8 +42,14 @@ def _action_line(r: dict) -> str:
         return f"건설 ({a.get('x')},{a.get('y')}) {a.get('kind') or a.get('type')} {a.get('size', '')}".rstrip()
     if t == "survey_block":
         return f"블록 조사 {a.get('block')}"
+    if t == "take_loan":
+        return f"{'담보' if a.get('kind') == 'secured' else '신용'} 대출 ${_num(a.get('amount')):,.0f}"
+    if t == "survey_facility":
+        return f"남의 시설 조사 ({a.get('x')},{a.get('y')})"
     if t == "configure_building":
         what = []
+        if a.get("recipe"):
+            what.append(f"생산품 {a['recipe']}" + (" · 자동 판매" if a.get("autoSell") else ""))
         if "crewTarget" in a:
             what.append(f"직원 목표 {a['crewTarget']}명")
         if "items" in a:
@@ -56,8 +62,9 @@ def _action_line(r: dict) -> str:
     return f"{t} {json.dumps(a, ensure_ascii=False)}"
 
 
-def run_report(records: list[dict], cash_before: float | None = None) -> dict | None:
-    """이번 실행의 기록으로 submit_report 인자를 만든다. 실제로 한 행동이 없으면 None(보고할 것이 없다)."""
+def run_report(records: list[dict], cash_before: float | None = None, strategy: dict | None = None) -> dict | None:
+    """이번 실행의 기록으로 submit_report 인자를 만든다. 실제로 한 행동이 없으면 None(보고할 것이 없다).
+    strategy(지금 운영 전략)가 있으면 방향 · 우선 업종 · 바라는 새 능력을 한 절로 싣는다 — 바라는 새 능력은 개발자가 본다."""
     done = [r for r in records if _done(r)]
     if not done:
         return None
@@ -74,8 +81,14 @@ def run_report(records: list[dict], cash_before: float | None = None) -> dict | 
         cash_before = ticks[0].get("cash_start")
 
     parts = [f"{span} 동안 자동 운영(하이쿠가 규칙이 만든 선택지 중에서 고름) — 실제로 한 행동 {len(done)}건."]
+    rewrote = [r for r in records if r.get("kind") == "strategy" and str(r.get("author", "")).startswith("하이쿠")]
+    if rewrote:
+        parts.append(f"전략을 다시 썼다(게임 {rewrote[-1].get('day')}일): {_cut(str((rewrote[-1].get('strategy') or {}).get('방향', '')), 300)}")
+    loans = [r["args"] for r in done if r["tool"] == "take_loan"]
+    if loans:
+        parts.append("담보 대출 " + ", ".join(f"${_num(a.get('amount')):,.0f}" for a in loans) + ".")
     if built:
-        parts.append(f"새 가게 {len(built)}곳: " + ", ".join(f"({b.get('x')},{b.get('y')}) {b.get('kind') or b.get('type')}"
+        parts.append(f"새 시설 {len(built)}곳: " + ", ".join(f"({b.get('x')},{b.get('y')}) {b.get('kind') or b.get('type')}"
                                                           for b in built) + ".")
     if crews:
         parts.append(f"직원 수 조정 {crews}건.")
@@ -98,6 +111,13 @@ def run_report(records: list[dict], cash_before: float | None = None) -> dict | 
                  "body": "하루마다 규칙이 선택지를 만들고 하이쿠가 이유와 함께 골랐다. 위험 한도(예비 현금 · 땅값 상한 · 가게 수 상한)는 코드가 지킨다."
                          + (f" 표는 처음 {MAX_ROWS}건." if len(rows) > MAX_ROWS else ""),
                  "table": {"columns": ["게임 날", "결정", "고른 것", "이유"], "rows": rows[:MAX_ROWS]}}]
+    if strategy:
+        body = [f"- 방향: {strategy.get('방향', '')}"]
+        body += [f"- 우선 업종: {r.get('업종')} — {r.get('이유')}" for r in strategy.get("우선 업종") or []]
+        if strategy.get("빚 목표 비율") is not None:
+            body.append(f"- 빚 목표: 땅 · 건물 평가의 {_num(strategy.get('빚 목표 비율')):.0%}")
+        body += [f"- 바라는 새 능력(코드가 아직 못 하는 일): {x}" for x in strategy.get("바라는 새 능력") or []]
+        sections.append({"heading": "지금 운영 전략", "body": _cut("\n".join(body), 1500)})
     if holds:
         sections.append({"heading": "하지 않기로 한 것", "body": "\n".join(f"- {d}일 {p}: {why}" for d, p, _, why in holds[:10])})
 
@@ -118,9 +138,11 @@ def run_report(records: list[dict], cash_before: float | None = None) -> dict | 
 # 공개 저장소에 올라가는 기록에는 주인 말과 답장 내용을 싣지 않는다(건수 · 번호만).
 
 REPORT_TYPES = ("status", "recommend", "plan", "improve")
-CAN_DO = ("투자처 고르기(편의점 · 소형 마트 · 피부·미용 클리닉 · 성형외과의 업종 · 규모를 실측 월 수익률로 비교, "
-          "실측이 없으면 가치 상위 회사 시설을 조사) · 짓기(블록 조사 · 땅 매입 · 건설) · 품목 값 · 직원 수 · 자동 매입 · 의료 시설 임금 · "
-          "되돌아보기(며칠마다 투자 예상과 실적 · 직원과 값 조정 이력을 보고 교훈을 다시 써서 다음 결정에 쓴다)")
+CAN_DO = ("운영 전략 점검(며칠마다 회사 가치 추이 · 상위 회사 구성 · 조사 실측 · 시세 · 시장 포화를 보고 전략을 다시 쓴다) · "
+          "투자처 고르기(편의점 · 소형 마트 · 대형 농장 · 과수원 · 목장(추가 설비 없는 품목)을 실측 또는 시세 계산 월 수익률로 비교, "
+          "가치 상위 회사 시설을 조사해 실측을 모은다) · 짓기(관문 근처 땅 매입 · 건설 · 생산품과 자동 판매 설정) · "
+          "담보 대출(돈이 모자라 못 짓는 실측 좋은 후보가 있을 때, 전략의 빚 목표와 코드 상한 안에서) · 품목 값 · 직원 수 · "
+          "자동 매입 · 의료 시설 임금 · 되돌아보기(며칠마다 투자 예상과 실적 · 조정 이력을 보고 교훈을 다시 쓴다)")
 
 REPLY_SCHEMA = {"type": "object", "properties": {"body": {"type": "string"}},
                 "required": ["body"], "additionalProperties": False}
@@ -151,6 +173,8 @@ def _num(v) -> float:
 def _context(client, log) -> dict:
     """답장 · 보고서에 쓸 사실 자료. 못 읽은 것은 빼고 간다(그 사실을 적는다)."""
     ctx: dict = {"자동 운영이 하는 일": CAN_DO, "최근 결정": log.recent()}
+    if log.strategy():
+        ctx["지금 운영 전략"] = {**log.strategy_meta(), **log.strategy()}
     if log.lessons():
         ctx["에이전트가 남긴 교훈"] = log.lessons()
     try:
@@ -174,7 +198,7 @@ def _context(client, log) -> dict:
                              for f in (fin or {}).get("facilities") or []}
     except Exception as e:
         ctx["시설 30일 순이익"] = f"못 읽음({type(e).__name__})"
-    mine = run_report(log.session)
+    mine = run_report(log.session, strategy=log.strategy())
     if mine:
         ctx["이번 실행에서 한 일"] = mine["summary"]
     return ctx

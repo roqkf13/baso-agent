@@ -12,8 +12,9 @@ class Decider(Protocol):
 
 
 def rule_default(point: str, options: Sequence[Option], pick: str, why: str, usage: Usage = Usage()) -> Decision:
-    """one: 첫 비-hold(없으면 hold) — 선택지는 코드가 좋은 순으로 만든다. any: 비-hold 전부."""
-    real = [o for o in options if o.id != "hold"]
+    """one: 첫 비-hold(없으면 hold) — 선택지는 코드가 좋은 순으로 만든다. any: 비-hold 전부.
+    data 에 「하이쿠만」이 있는 선택지(되돌리기 어려운 것 — 임금 낮추기 등)는 규칙 기본값이 고르지 않는다."""
+    real = [o for o in options if o.id != "hold" and not o.data.get("하이쿠만")]
     if pick == "one":
         picked = real[:1] or [o for o in options if o.id == "hold"][:1]
     else:

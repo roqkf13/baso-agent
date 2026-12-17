@@ -85,7 +85,8 @@ def main(argv: list[str]) -> int:
     log = DecisionLog(Path(__file__).resolve().parent, scope=scope, tag=plan["tag"])   # 회사마다 기억 · 파일을 나눈다
     log.write("start", window=window, dry_run=a.dry_run, once=a.once, minutes=a.minutes,
               decider=MODEL if decider else "규칙(하이쿠 키 없음)",
-              build=f"투자처 후보 {len(pb.invest_specs)}가지" if pb.invest_specs else f"{pb.shop_kind} {pb.shop_size}")
+              build=(f"투자처 후보 상점 {len(pb.invest_specs)}가지 + 1차 생산({', '.join(pb.production_types)}) 시세 상위"
+                     if pb.invest_specs or pb.production_types else f"{pb.shop_kind} {pb.shop_size}"))
     code = run(McpClient(token), decider, pb, log, until=until, dry_run=a.dry_run, once=a.once, horizon_fn=horizon_fn)
     set_output("continue", "true" if should_continue(plan, code, datetime.now(timezone.utc), a.dry_run) else "false")
     return code

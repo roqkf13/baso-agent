@@ -35,6 +35,8 @@ class Building:
     items: tuple[ItemStat, ...] = ()
     format: str = ""            # 상점 형식(mart · convenience …), 모르면 빈칸
     wage_per_head: float = 0.0  # 직원 1명 월 임금
+    recipe: str = ""            # 농장 · 목장 · 과수원 · 공장이 만드는 것, 없으면 빈칸
+    auto_sell: bool | None = None   # 산출을 시장에 자동으로 파는지(모르면 None)
 
 
 @dataclass(frozen=True)
@@ -71,14 +73,16 @@ HOLD = Option("hold", "관망 — 이번에는 아무것도 하지 않는다", N
 
 @dataclass(frozen=True)
 class Spec:
-    """지을 시설 한 가지: 종류(build 의 type) · 형식(상점의 kind, 없으면 빈칸) · 규모."""
+    """지을 시설 한 가지: 종류(build 의 type) · 형식(상점의 kind, 없으면 빈칸) · 규모 · 생산품(농장 · 목장 · 과수원의 recipe).
+    recipe 는 build 인자가 아니다 — 지은 뒤 configure_building 으로 정한다."""
     type: str
     kind: str
     size: str
+    recipe: str = ""
 
     @property
     def key(self) -> str:
-        return ":".join(p for p in (self.type, self.kind, self.size) if p)
+        return ":".join(p for p in (self.type, self.kind, self.size, self.recipe) if p)
 
     def build_args(self, x: int, y: int) -> dict:
         return {"x": x, "y": y, "type": self.type, **({"kind": self.kind} if self.kind else {}), "size": self.size}

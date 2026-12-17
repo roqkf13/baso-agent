@@ -118,7 +118,7 @@ WORLD = {"buildings": [
 
 
 def test_scout_options_one_facility_per_unmeasured_kind_from_top_companies():
-    opts = scout_options(RANKING, WORLD, 61, [BEAUTY_S, BEAUTY_L, PLASTIC_L, CONV], [], 200, PB)
+    opts = scout_options(RANKING, WORLD, 61, [], [], 200, PB)
     assert [o.id for o in opts] == ["scout:20,24", "scout:14,26"]          # 순위 순, 같은 종류 · 규모는 하나만
     assert opts[0].action.tool == "survey_facility" and opts[0].action.args == {"x": 20, "y": 24}
     assert opts[0].action.ap == 2 and "새벽풍차공방" in opts[0].summary
@@ -126,7 +126,7 @@ def test_scout_options_one_facility_per_unmeasured_kind_from_top_companies():
 
 def test_scout_options_skip_kinds_already_measured():
     ms = [measure(20, 24, "plastic_surgery", "large", 388_863, day=190)]
-    opts = scout_options(RANKING, WORLD, 61, [BEAUTY_L, PLASTIC_L], ms, 200, PB)
+    opts = scout_options(RANKING, WORLD, 61, [], ms, 200, PB)
     assert [o.id for o in opts] == ["scout:14,26"]
 
 
@@ -160,3 +160,68 @@ def test_invest_options_allow_same_kind_once_minimum_crew_is_hired_even_while_ra
     opts, excluded = invest_options([BEAUTY_L], RULES, snap(buildings=[clinic(actual=6, ramp=80)]), {}, ms, PB,
                                     horizon_days=2000)
     assert [o.id for o in opts] == ["invest:beauty_clinic:large", "hold"] and excluded == {}
+
+
+# ---- 1차 생산(2026-12-17 운영 전략) -------------------------------------------------
+RULES_P = {**RULES, "buildings": {**RULES["buildings"], "ranch": {"cost": 4_000_000, "monthly": 130_000},
+                                  "farm": {"cost": 5_000_000, "monthly": 130_000}},
+           "production": {**RULES["production"], "facilitySizes": {"large": {"output": 1, "cost": 1, "monthly": 1}}}}
+POULTRY = Spec("ranch", "", "large", "poultry")
+CORN = Spec("farm", "", "large", "corn")
+ECON = {POULTRY.key: {"월 순이익 추정": 320_000, "월 수익률 추정": 0.08},
+        CORN.key: {"월 순이익 추정": 240_000, "월 수익률 추정": 0.048}}
+
+
+def ranch(i, recipe="poultry", ramp=0):
+    return Building(id=i, type="ranch", x=i, y=1, size="large", crew_min=10, crew_max=30, crew_target=30,
+                    crew_actual=30, wage_level=1.0, auto_buy=None, item_count=0, cap_limited_items=0,
+                    missed_patients=0, ramp_days_left=ramp, recipe=recipe)
+
+
+def test_production_cost_and_name():
+    assert spec_cost(RULES_P, POULTRY) == 4_000_000
+    assert spec_name(RULES_P, POULTRY) == "대형 목장(poultry)"
+
+
+def test_estimate_ranks_after_measured_and_before_unknown_and_is_labelled():
+    ms = [measure(14, 26, "beauty_clinic", "large", 221_390)]
+    opts, _ = invest_options([BEAUTY_L, CORN, POULTRY, PLASTIC_L], RULES_P, snap(), {}, ms, PB, 2000, econ=ECON)
+    assert [o.id for o in opts] == ["invest:beauty_clinic:large", "invest:ranch:large:poultry",
+                                    "invest:farm:large:corn", "invest:plastic_surgery:large", "hold"]
+    p = opts[1]
+    assert p.data["근거 종류"].startswith("시세로 계산한 추정") and p.data["월 순이익 추정"] == 320_000
+    assert "실측 아님" in p.summary and p.data["시세 계산"] == ECON[POULTRY.key]
+    assert p.action.args == {"type": "ranch", "size": "large", "recipe": "poultry"} and p.action.ap == 6
+    assert opts[0].data["근거 종류"] == "실측"
+
+
+def test_measured_production_must_match_recipe():
+    egg = {**measure(2, 26, "ranch", "large", 483_039), "recipe": "poultry"}
+    pig = {**measure(3, 26, "ranch", "large", 90_000), "recipe": "pig"}
+    opts, _ = invest_options([POULTRY], RULES_P, snap(), {}, [egg, pig], PB, 2000, econ=ECON)
+    assert opts[0].data["근거 종류"] == "실측" and opts[0].data["월 순이익 추정"] == 483_039
+
+
+def test_same_recipe_cap_and_ap_and_rural_land():
+    s = snap(buildings=[ranch(1), ranch(2), ranch(3)], ap=7)
+    opts, excluded = invest_options([POULTRY, CORN, BEAUTY_L], RULES_P, s, {}, [], PB, 2000, econ=ECON, ap=7)
+    assert "같은 품목(poultry)" in excluded[POULTRY.key]
+    assert "행동력 7 < 9" in excluded[BEAUTY_L.key]             # 의료는 블록 조사까지 9, 1차 생산은 6
+    assert [o.id for o in opts] == ["invest:farm:large:corn", "hold"]
+    assert opts[0].data["땅 상한"] == PB.max_rural_land_price
+
+
+def test_scout_includes_kinds_we_cannot_build_and_prefers_strategy_kinds():
+    world = {"buildings": WORLD["buildings"] + [
+        {"id": 7, "x": 80, "y": 40, "type": "farm", "companyId": 40, "size": "large", "closed": 0},
+        {"id": 8, "x": 51, "y": 95, "type": "oilwell", "companyId": 50, "size": "large", "closed": 0}]}
+    opts = scout_options(RANKING, world, 61, [], [], 200, replace(PB, scout_options_n=10))
+    assert [o.id for o in opts] == ["scout:20,24", "scout:51,95", "scout:14,26", "scout:80,40"]
+    opts = scout_options(RANKING, world, 61, ["farm"], [], 200, replace(PB, scout_options_n=1))
+    assert [o.id for o in opts] == ["scout:80,40"]
+
+
+def test_measure_from_keeps_recipe():
+    res = {"x": 2, "y": 26, "type": "ranch", "size": "large", "recipe": "poultry", "profit": 483_039, "revenue": 578_030,
+           "daysWithData": 30, "crew": 30, "asOfDay": 252}
+    assert measure_from(res, 252)["recipe"] == "poultry"

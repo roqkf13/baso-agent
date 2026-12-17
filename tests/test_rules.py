@@ -55,6 +55,36 @@ def test_upkeep_no_clinic_option_when_full_and_paid():
     assert "crew:1787" not in opts and "wage:1787" not in opts
 
 
+def test_wage_back_down_option_once_fully_staffed():
+    # 2026-12-17: 성형 대형 · 미용 대형이 채용 임금 1.3 그대로 인건비를 못 덮었다 — 다 채운 뒤 되돌릴 선택지가 없었다
+    def full(eco):
+        eco["buildings"][0]["crew"].update(target=5, actual=5, wageLevel=1.3, wagePerHead=30_000)
+        eco["buildings"][0]["ramp"] = {"daysLeft": 0}
+    opts = by_id(upkeep_options(snap(full), DEFAULT))
+    o = opts["wagedown:1787"]
+    assert o.action.args == {"buildingId": 1787, "wageLevel": DEFAULT.clinic_wage_settled}
+    assert o.data["월 인건비 감소 추정"] == round(5 * 30_000 * (1 - 1.0 / 1.3))
+    assert "그만" in o.summary                                     # 낮추면 그만둘 수 있다는 주의
+    def hiring(eco):
+        eco["buildings"][0]["crew"].update(target=5, actual=4, wageLevel=1.3)
+    assert "wagedown:1787" not in by_id(upkeep_options(snap(hiring), DEFAULT))
+    def ramping(eco):
+        eco["buildings"][0]["crew"].update(target=5, actual=5, wageLevel=1.3)
+        eco["buildings"][0]["ramp"] = {"daysLeft": 20}
+    assert "wagedown:1787" not in by_id(upkeep_options(snap(ramping), DEFAULT))   # 가동 초기엔 실적을 아직 모른다
+
+
+def test_rule_default_never_lowers_wages():
+    # 검토: 하이쿠가 실패하면 「유지」 규칙 기본값이 모든 선택지를 실행한다 — 그만둘 수 있는 임금 낮추기는 하이쿠만
+    from baso.decide import rule_default
+    def full(eco):
+        eco["buildings"][0]["crew"].update(target=5, actual=5, wageLevel=1.3, wagePerHead=30_000)
+        eco["buildings"][0]["ramp"] = {"daysLeft": 0}
+    opts = upkeep_options(snap(full), DEFAULT)
+    assert "wagedown:1787" in by_id(opts)
+    assert "wagedown:1787" not in rule_default("유지", opts, "any", "하이쿠 없음").chosen
+
+
 def test_upkeep_is_idempotent_on_its_own_result():
     def apply_all(eco):
         eco["buildings"][0]["crew"].update(wageLevel=1.3)

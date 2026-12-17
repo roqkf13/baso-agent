@@ -32,7 +32,7 @@ def recs():
 def test_run_report_tells_what_and_why():
     r = run_report(recs(), cash_before=24_452_081)
     assert r["type"] == "status" and "138" in r["title"] and "139" in r["title"]
-    assert "새 가게 1곳" in r["summary"] and "(41,38)" in r["summary"]
+    assert "새 시설 1곳" in r["summary"] and "(41,38)" in r["summary"]
     assert "24,452,081" in r["summary"] and "23,545,479" in r["summary"]
     table = next(s for s in r["sections"] if s.get("table"))["table"]
     assert table["columns"] == ["게임 날", "결정", "고른 것", "이유"]
@@ -172,3 +172,20 @@ def test_run_serves_owner_each_tick_but_not_in_dry_run(tmp_path):
     run(client, FakeDecider([("survey:D3",), ("buy:25,31",)]), FAST, log_at(tmp_path), until=1e9, once=True,
         dry_run=True, clock=itertools.count().__next__)
     assert "get_owner_messages" not in client.tools()
+
+
+def test_run_report_shows_strategy_loans_and_production():
+    rs = [{"kind": "strategy", "day": 260, "author": "하이쿠(전략 점검)",
+           "strategy": {"방향": "목장을 늘린다", "우선 업종": [{"이유": "실측 월 12%", "업종": "ranch:large:poultry"}],
+                        "바라는 새 능력": ["유정 짓기"], "빚 목표 비율": 0.3}},
+          {"kind": "action", "tool": "take_loan", "args": {"kind": "secured", "amount": 4_300_000}, "result": {"ok": True}},
+          {"kind": "action", "tool": "build", "args": {"x": 1, "y": 31, "type": "ranch", "size": "large"},
+           "result": {"id": 902}},
+          {"kind": "action", "tool": "configure_building",
+           "args": {"buildingId": 902, "recipe": "poultry", "autoSell": True, "crewTarget": 30}, "result": {"id": 902}},
+          {"kind": "tick", "day": 260, "cash": 1, "cash_start": 2}]
+    r = run_report(rs, strategy=rs[0]["strategy"])
+    assert "전략을 다시 썼다" in r["summary"] and "새 시설 1곳" in r["summary"] and "담보 대출 $4,300,000" in r["summary"]
+    sec = next(s for s in r["sections"] if s["heading"] == "지금 운영 전략")
+    assert "목장을 늘린다" in sec["body"] and "ranch:large:poultry" in sec["body"] and "유정 짓기" in sec["body"]
+    assert "담보 대출 $4,300,000" in r["actions_taken"] and "생산품 poultry" in r["actions_taken"]

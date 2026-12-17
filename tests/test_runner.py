@@ -14,7 +14,7 @@ from tests.fakes import FakeClient, FakeDecider, fixture
 ME = 7
 FAST = replace(DEFAULT, shop_kind="mart", shop_cost=4_000_000, est_shop_net_per_month=200_000,
                min_shop_distance=13, max_land_price=600_000, shop_price_mul=1.05,
-               invest_specs=())   # 회수 4개월 — 확장이 허가된다. 투자처 후보를 비워 상점 한 가지만 짓는 흐름
+               invest_specs=(), production_types=())   # 회수 4개월 — 확장이 허가된다. 투자처 후보를 비워 상점 한 가지만 짓는 흐름
 
 
 def status(cash=30_000_000, ap=10, company=True):
@@ -76,9 +76,9 @@ def log_at(tmp_path):
 
 
 def test_execute_refuses_tool_outside_allowlist(tmp_path):
-    client = FakeClient({"take_loan": {}})
+    client = FakeClient({"repay_loan": {}})
     with pytest.raises(ValueError):
-        execute(client, Action("take_loan", {"amount": 1}), dry_run=False, log=log_at(tmp_path))
+        execute(client, Action("repay_loan", {"amount": 1}), dry_run=False, log=log_at(tmp_path))
     assert client.calls == []
 
 
@@ -465,7 +465,7 @@ def test_entry_writes_continue_to_github_output(tmp_path, monkeypatch):
 
 # ---- 투자처: 하이쿠가 업종 · 규모를 고른다 ------------------------------------------------
 INVEST = replace(DEFAULT, invest_specs=(("beauty_clinic", "", "large"), ("shop", "convenience", "small")),
-                 max_land_price=600_000, cash_reserve=3_000_000)
+                 max_land_price=600_000, cash_reserve=3_000_000, production_types=())
 NEW_CLINIC = {"id": 901, "x": 25, "y": 31, "type": "beauty_clinic", "size": "large", "items": [],
               "ramp": {"daysLeft": 30}, "crew": {"job": "doctor", "min": 3, "max": 12, "target": 3, "actual": 0,
                                                   "wageLevel": 1}}
@@ -550,7 +550,7 @@ def test_scout_surveys_chosen_facility_and_records_measure(tmp_path):
     tick(client, decider, INVEST, log_at(tmp_path), horizon_days=2000)
     assert [p for p, _, _ in decider.seen] == ["시장 조사"]          # 행동력 10 − 2 = 8 < 9 — 그날 투자는 없다
     assert ("survey_facility", {"x": 14, "y": 26}, True) in client.calls
-    m = [r for r in records(tmp_path) if r["kind"] == "measure"]
+    m = [r for r in records(tmp_path) if r["kind"] == "measure" and (r["x"], r["y"]) == (14, 26)]
     assert m and m[0]["profit"] == 221_390 and m[0]["type"] == "beauty_clinic"
     check = [r for r in records(tmp_path) if r["kind"] == "check"][-1]
     assert not check["ok"] and "행동력" in check["why"]
@@ -670,8 +670,188 @@ def test_lessons_and_plans_are_read_from_older_files_but_decisions_are_not(tmp_p
     at = lambda d: DecisionLog(tmp_path, clock=lambda: datetime(2026, 12, d, 2, 0, tzinfo=timezone.utc))
     at(15).write("plan", x=1, y=2, spec="beauty_clinic:large", type="beauty_clinic", format="", size="large", cost=1)
     at(15).write("decision", point="유지", day=1, chosen=[], reasons={}, source="haiku")
+    at(15).write("measure", day=1, x=9, y=9, type="ranch", size="large", profit=1, daysWithData=30)
     at(16).write("lesson", day=2, lessons=[{"교훈": "가", "근거": "나"}])
     at(17).write("note", text="x")
     at(18).write("note", text="y")
     log = at(18)
     assert log.plan_at(1, 2) is not None and log.lessons() == [{"교훈": "가", "근거": "나"}] and log.decisions() == []
+    assert [(m["x"], m["y"]) for m in log.measures()] == [(9, 9)]   # 실측도 — 나이는 fresh_measures 가 거른다
+
+
+# ---- 1차 생산 · 전략 · 대출(2026-12-17 운영 전략) ---------------------------------------
+PROD = replace(DEFAULT, invest_specs=(), production_types=("ranch",), production_sizes=("large",), production_top_n=2,
+               cash_reserve=3_000_000, max_rural_land_price=300_000, land_blocks_n=1)
+RULES_P = {**fixture("rules.json")}
+RULES_P["buildings"] = {**RULES_P["buildings"], "ranch": {"cost": 4_000_000, "monthly": 130_000}}
+RULES_P["production"] = {**RULES_P["production"], "facilitySizes": {"large": {"output": 1, "cost": 1, "monthly": 1}},
+                         "batchesPerDay": {"ranch": 3}}
+RULES_P["facilities"] = {**RULES_P.get("facilities", {}), "ranch": {"lines": {"poultry": {"cost": 0}}}}
+CATALOG_P = {**fixture("catalog.json"), "recipes": [
+    {"key": "poultry", "facility": "ranch", "in": "electricity×0.5", "out": "chicken×550+egg×300"}]}
+MARKET_P = {"items": [{"key": "chicken", "spotSell": 7, "spotBuy": 8.4, "history": [[1, 7.5]]},
+                      {"key": "egg", "spotSell": 6.5, "spotBuy": 7.8, "history": [[1, 7]]},
+                      {"key": "electricity", "spotSell": 100, "spotBuy": 130, "history": [[1, 110]]}]}
+OVERVIEW_P = {**fixture("map_overview.json"), "gates": [{"type": "highway", "name": "인근 도시 B", "x": 0, "y": 30}]}
+BLOCK_D1 = {"block": "D1", "cols": ["x", "y", "sub", "land", "day", "night", "tags", "surveyedLand"], "cells": [
+    [0, 30, "outskirts", 13, 3, 3, "road", None],
+    [1, 31, "outskirts", 15, 3, 3, "build:shop/farm/orchard/ranch", None],
+    [2, 31, "outskirts", 15, 3, 3, "owner:48 building:ranch build:farm/ranch", None]]}
+NEW_RANCH = {"id": 902, "x": 1, "y": 31, "type": "ranch", "size": "large", "items": [], "recipe": "poultry",
+             "autoSell": False,   # 게임이 기본 생산품을 넣어 둘 수 있다(의원은 internal) — 그래도 자동 판매 · 인원은 설정해야 한다
+             "ramp": {"daysLeft": 90}, "crew": {"job": "primary", "min": 10, "max": 30, "target": 10, "actual": 0,
+                                                 "wageLevel": 1}}
+REPORT = {"value": {"value": 28_000_000, "rank": 14, "of": 18, "monthly": [{"month": 2, "value": 30_000_000}],
+                    "breakdown": {"cash": 12_000_000, "land": 8_000_000, "buildings": 8_000_000, "loans": 0}},
+          "pnl": {"last30": {"totalRevenue": 1_400_000, "totalCosts": 1_500_000, "net": -100_000}}}
+
+
+LOAN_ECON = {"buildings": [], "reports": {}, "loanLimits": {"secured": {"rate": 0.0737, "limit": 12_150_000, "used": 0}}}
+
+
+def prod_client(cash=30_000_000, **over):
+    responses = {
+        "get_status": status(cash=cash), "get_economy": [economy(), economy(), economy(NEW_RANCH)],
+        "get_world": lambda a: [world(), world(land=[(1, 31)])][min(len([c for c in client.calls
+                                                                       if c[0] == "buy_land"]), 1)]
+        if a.get("companyIds") == [ME] else TOP_WORLD,
+        "get_facility_finance": {"period": "30d", "facilities": []},
+        "get_map_overview": OVERVIEW_P, "get_catalog": CATALOG_P, "get_rules": RULES_P, "get_ranking": RANKING,
+        "get_market": MARKET_P, "get_labor_market": {"jobs": {"primary": {"name": "1차 산업", "wage": 2200}}},
+        "get_medical_market": {"specialties": []}, "get_block": BLOCK_D1, "get_company_report": REPORT,
+        "buy_land": {"x": 1, "y": 31, "price": 37_500}, "build": {"id": 902}, "configure_building": {"id": 902},
+        "take_loan": {"ok": True},
+    }
+    responses.update(over)
+    client = FakeClient(responses)
+    return client
+
+
+def test_first_run_writes_seed_strategy_and_decisions_see_it(tmp_path):
+    measured(tmp_path)
+    decider = FakeDecider([("hold",)])
+    tick(prod_client(), decider, PROD, log_at(tmp_path), horizon_days=2000)
+    st = [r for r in records(tmp_path) if r["kind"] == "strategy"]
+    assert len(st) == 1 and st[0]["author"].startswith("설계자") and st[0]["strategy"]["빚 목표 비율"] == 0.3
+    now = decider.seen[0][1]["지금 전략"]
+    assert now["쓴 이"].startswith("설계자") and now["우선 업종"][0].startswith("ranch:large:poultry")
+    # 설계자가 조사한 남의 시설 실적도 같이 — 에이전트의 첫 실측이 된다
+    ms = [r for r in records(tmp_path) if r["kind"] == "measure" and "설계자" in r.get("note", "")]
+    assert {(m["type"], m.get("recipe")) for m in ms} >= {("ranch", "poultry"), ("farm", "corn"), ("oilwell", "oil")}
+    tick(prod_client(), FakeDecider([("hold",)]), PROD, log_at(tmp_path), horizon_days=2000)
+    assert len([r for r in records(tmp_path) if r["kind"] == "strategy"]) == 1                 # 씨앗은 한 번만
+
+
+def test_production_pick_buys_land_near_gate_then_builds_and_sets_recipe(tmp_path):
+    measured(tmp_path)   # 상위 회사 미용 대형은 실측이 있어 조사 질문 없이 간다
+    log_at(tmp_path).write("strategy", day=60, author="시험", strategy={"방향": "시험", "빚 목표 비율": 0})   # 씨앗 실측 없이
+    client = prod_client()
+    decider = FakeDecider([("invest:ranch:large:poultry",), ("buy:1,31",)])
+    tick(client, decider, PROD, log_at(tmp_path), horizon_days=2000)
+    assert [p for p, _, _ in decider.seen] == ["투자처", "매입 칸"]
+    pick = decider.seen[0][2][0]
+    assert pick.data["근거 종류"].startswith("시세로 계산한 추정") and pick.action.ap == 6
+    assert [o.id for o in decider.seen[1][2]] == ["buy:1,31", "hold"]       # 도로 · 남의 땅은 뺀다
+    assert mutating(client) == ["buy_land", "build", "configure_building"]   # 블록 조사(행동력 3) 없이
+    calls = {c[0]: c[1] for c in client.calls if c[0] in MUTATING_TOOLS}
+    assert calls["build"] == {"x": 1, "y": 31, "type": "ranch", "size": "large"}
+    assert calls["configure_building"] == {"buildingId": 902, "recipe": "poultry", "autoSell": True, "crewTarget": 30,
+                                           "wageLevel": PROD.production_wage_level}
+    plan = [r for r in records(tmp_path) if r["kind"] == "plan"][0]
+    assert plan["recipe"] == "poultry" and plan["spec"] == "ranch:large:poultry"
+
+
+def test_bought_cell_is_not_offered_again_in_the_same_run(tmp_path):
+    # 검토 6: 블록 지도(get_block)는 실행 내내 캐시라, 다음 날 방금 산 칸이 다시 1순위로 나왔다
+    measured(tmp_path)
+    log_at(tmp_path).write("strategy", day=60, author="시험", strategy={"방향": "시험", "빚 목표 비율": 0})
+    memo: dict = {}
+    tick(prod_client(), FakeDecider([("invest:ranch:large:poultry",), ("buy:1,31",)]), PROD, log_at(tmp_path),
+         horizon_days=2000, memo=memo)
+    later = FakeDecider([("invest:ranch:large:poultry",)])
+    tick(prod_client(), later, PROD, log_at(tmp_path), horizon_days=2000, memo=memo)
+    assert [p for p, _, _ in later.seen] == ["투자처"]                                # 남은 칸이 없어 매입 칸을 묻지 않는다
+
+
+def poultry_measured(tmp_path):
+    log_at(tmp_path).write("measure", day=69, x=2, y=26, type="ranch", size="large", recipe="poultry", company="남",
+                           companyId=40, revenue=578_000, profit=483_000, crew=30, daysWithData=30, asOfDay=69)
+
+
+def test_blocked_measured_candidate_is_offered_with_loan_and_the_loan_goes_to_it(tmp_path):
+    measured(tmp_path)
+    poultry_measured(tmp_path)
+    # 현금 9M: (9M − 3M) × 60% = 3.6M < 4M + 30만 — 목장은 돈이 모자라 못 짓는다 → 「대출 뒤 짓기」 후보
+    client = prod_client(cash=9_000_000, get_economy=LOAN_ECON)
+    decider = FakeDecider([("invest:ranch:large:poultry+loan",), ("buy:1,31",)])
+    tick(client, decider, PROD, log_at(tmp_path), horizon_days=2000)
+    assert [p for p, _, _ in decider.seen] == ["투자처", "매입 칸"]                     # 따로 묻지 않고 투자처 하나로
+    opt = next(o for o in decider.seen[0][2] if o.id.endswith("+loan"))
+    assert opt.data["대출"]["금액"] == 1_200_000 and "invest:ranch:large:poultry" not in [o.id for o in decider.seen[0][2]]
+    assert mutating(client)[:2] == ["take_loan", "buy_land"]                             # 빌린 돈은 그 목장으로
+    assert ("take_loan", {"kind": "secured", "amount": 1_200_000}, True) in client.calls
+
+
+def test_loan_is_never_taken_without_haiku(tmp_path):
+    measured(tmp_path)
+    poultry_measured(tmp_path)
+    client = prod_client(cash=9_000_000, get_economy=LOAN_ECON)
+    tick(client, None, PROD, log_at(tmp_path), horizon_days=2000)                      # 규칙 기본값
+    assert "take_loan" not in mutating(client)
+
+
+def test_at_most_one_loan_per_run(tmp_path):
+    measured(tmp_path)
+    poultry_measured(tmp_path)
+    memo: dict = {}
+    first = FakeDecider([("invest:ranch:large:poultry+loan",), ("hold",)])
+    tick(prod_client(cash=9_000_000, get_economy=LOAN_ECON), first, PROD, log_at(tmp_path), horizon_days=2000, memo=memo)
+    later = FakeDecider([("hold",)])
+    tick(prod_client(cash=9_000_000, get_economy=LOAN_ECON), later, PROD, log_at(tmp_path), horizon_days=2000, memo=memo)
+    assert not any(o.id.endswith("+loan") for _, _, opts in later.seen for o in opts)
+
+
+def test_no_loan_question_when_strategy_wants_no_debt(tmp_path):
+    measured(tmp_path)
+    log_at(tmp_path).write("strategy", day=69, author="하이쿠(전략 점검)",
+                           strategy={"방향": "빚 없이", "우선 업종": [], "피할 것": [], "빚 목표 비율": 0})
+    poultry_measured(tmp_path)
+    client = prod_client(cash=9_000_000, get_economy=LOAN_ECON)
+    decider = FakeDecider([("hold",)])
+    tick(client, decider, PROD, log_at(tmp_path), horizon_days=2000)
+    assert not any(o.id.endswith("+loan") for _, _, opts in decider.seen for o in opts)
+    assert "take_loan" not in [c[0] for c in client.calls]
+
+
+NEW_STRATEGY = {"판단": "닭 실측 월 12%", "방향": "목장을 늘린다", "우선 업종": [{"이유": "실측", "업종": "ranch:large:poultry"}],
+                "피할 것": [], "빚 목표 비율": 0.9, "빚 이유": "실측이 좋다", "확인할 것": ["oilwell 실측"],
+                "바라는 새 능력": ["유정"]}
+
+
+def test_strategy_review_rewrites_strategy_with_research_and_clamps_debt(tmp_path):
+    measured(tmp_path)
+    log_at(tmp_path).write("strategy", day=69 - 20, author="설계자(Claude Code)", strategy={"방향": "옛 방향",
+                                                                                         "빚 목표 비율": 0.3})
+    decider, writer = agent([("hold",)], [LESSONS, NEW_STRATEGY])   # 되돌아보기(교훈) 다음에 전략 점검
+    tick(prod_client(), decider, PROD, log_at(tmp_path), horizon_days=2000)
+    task, ctx = [(t, c) for t, c in writer.seen if "운영 전략" in t][0]
+    for key in ("회사", "가치 상위 회사", "조사한 남의 시설 실적(최근 30일)", "1차 생산 시세 계산(추정 수익률 상위)",
+                "코드가 아직 못 하는 것", "지난 전략", "투자 예상과 실적"):
+        assert key in ctx, key
+    assert ctx["지난 전략"]["방향"] == "옛 방향" and "ranch:large:poultry" in ctx["코드가 짓고 돌릴 수 있는 후보"]
+    st = [r for r in records(tmp_path) if r["kind"] == "strategy"][-1]
+    assert st["author"] == "하이쿠(전략 점검)" and st["day"] == 69
+    assert st["strategy"]["빚 목표 비율"] == PROD.max_debt_ratio            # 0.9 → 상한 0.5
+    assert decider.seen[0][1]["지금 전략"]["방향"] == "목장을 늘린다"          # 같은 실행의 결정부터 새 전략
+    # 다음 실행은 옛 파일에서도 전략을 읽는다
+    later = DecisionLog(tmp_path, clock=lambda: datetime(2026, 12, 20, 2, 0, tzinfo=timezone.utc))
+    assert later.strategy()["방향"] == "목장을 늘린다" and later.strategy_day() == 69
+
+
+def test_strategy_review_failure_keeps_old_strategy(tmp_path):
+    measured(tmp_path)
+    log_at(tmp_path).write("strategy", day=10, author="설계자(Claude Code)", strategy={"방향": "옛 방향"})
+    decider, writer = agent([("hold",)], [LESSONS, LlmFailed("시간 초과")])
+    tick(prod_client(), decider, PROD, log_at(tmp_path), horizon_days=2000)
+    assert decider.seen[0][1]["지금 전략"]["방향"] == "옛 방향"
+    assert any(r["kind"] == "note" and "전략 점검" in r["text"] for r in records(tmp_path))

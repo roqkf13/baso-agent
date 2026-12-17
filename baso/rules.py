@@ -117,4 +117,15 @@ def upkeep_options(s: Snapshot, pb: Playbook, retail_base: Mapping[str, float] |
                     b, f"{where} 임금 수준 {b.wage_level}→{pb.clinic_wage_while_hiring} — 의사 {b.crew_actual}/{b.crew_target}, "
                        f"임금이 높을수록 빨리 채용(실측 1.1: 5일에 1명, 1.3: 10일에 3명)",
                     "wage", wageLevel=pb.clinic_wage_while_hiring))
+            if (b.crew_actual >= b.crew_target > 0 and b.wage_level > pb.clinic_wage_settled
+                    and b.ramp_days_left == 0):   # 가동 초기엔 실적을 아직 모른다
+                save = round(b.crew_actual * b.wage_per_head * (1 - pb.clinic_wage_settled / b.wage_level))
+                o = _configure(
+                    b, f"{where} 임금 수준 {b.wage_level}→{pb.clinic_wage_settled} — 의사 {b.crew_actual}/{b.crew_target} 다 채웠다, "
+                       f"월 인건비 약 ${save:,} 감소. 다만 낮추면 일부가 그만둘 수 있고(규칙에서 확인 못 함) 다시 채용하려면 "
+                       f"임금을 올려야 하며 채용은 느리다",
+                    "wage", wageLevel=pb.clinic_wage_settled)
+                out.append(Option(f"wagedown:{b.id}", o.summary, o.action,
+                                  {**o.data, "1명 월 임금": b.wage_per_head, "월 인건비 감소 추정": save,
+                                   "하이쿠만": True}))   # 규칙 기본값은 고르지 않는다 — 그만둘 수 있다
     return out

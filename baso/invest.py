@@ -10,15 +10,23 @@ from typing import Mapping, Sequence
 
 from baso.model import HOLD, Action, Option, Snapshot, Spec
 from baso.playbook import Playbook
+from baso.produce import PRODUCTION, production_cost
 
 AP_SCOUT = 2
 AP_INVEST = 9                 # 같은 날 블록 조사 3 + 매입 2 + 건설 4
+AP_PRODUCE = 6                # 1차 생산: 매입 2 + 건설 4(땅 후보는 get_block — 행동력 없음)
 SIZES = ("small", "medium", "large")
 MEDICAL = frozenset({"clinic", "beauty_clinic", "plastic_surgery"})
-TYPE_NAME = {"beauty_clinic": "피부·미용 클리닉", "plastic_surgery": "성형외과", "shop": "상점", "clinic": "의원"}
+TYPE_NAME = {"beauty_clinic": "피부·미용 클리닉", "plastic_surgery": "성형외과", "shop": "상점", "clinic": "의원",
+             "farm": "농장", "orchard": "과수원", "ranch": "목장", "oilwell": "유정", "mine": "광산",
+             "cancer_center": "암 전문병원", "hospital": "종합병원", "factory": "공장", "studio": "SW 스튜디오",
+             "retail": "상가 건물", "house": "주택", "apartment": "아파트", "power": "발전소", "lab": "연구소"}
+SIZE_NAME = {"small": "소형", "medium": "중형", "large": "대형"}
 WHERE_HINT = {   # 규칙 문서(guide://rules 「비급여 미용·성형」)
     "beauty_clinic": "수요는 젊은 층이 많고 오피스 · 고급 주거 · 유흥 구역에 몰린다. 현장 인원은 의사(채용이 느리다)",
     "plastic_surgery": "수요는 젊은 층이 많고 오피스 · 고급 주거 · 유흥 구역에 몰린다. 현장 인원은 전문의(채용이 느리다)",
+    **{t: "산출은 가장 가까운 관문으로 자동 판매된다 — 관문 근처 싼 땅. 칸은 코드가 지도(get_block, 행동력 없음)에서 찾는다"
+       for t in PRODUCTION},
 }
 
 
@@ -27,6 +35,8 @@ def spec_cost(rules: Mapping, spec: Spec) -> float | None:
     if spec.type == "shop":
         size = ((((rules.get("shopFormats") or {}).get(spec.kind) or {}).get("sizes")) or {}).get(spec.size) or {}
         return float(size["cost"]) if size.get("cost") is not None else None
+    if spec.type in PRODUCTION:
+        return production_cost(rules, spec)
     base = ((rules.get("buildings") or {}).get(spec.type) or {}).get("cost")
     mul = ((((rules.get("production") or {}).get("facilitySizesByType")) or {}).get(spec.type) or {}).get(spec.size)
     if base is None or not mul or mul.get("cost") is None:
@@ -35,6 +45,8 @@ def spec_cost(rules: Mapping, spec: Spec) -> float | None:
 
 
 def spec_name(rules: Mapping, spec: Spec) -> str:
+    if spec.type in PRODUCTION:
+        return f"{SIZE_NAME.get(spec.size, spec.size)} {TYPE_NAME[spec.type]}({spec.recipe})"
     if spec.type == "shop":
         size = ((((rules.get("shopFormats") or {}).get(spec.kind) or {}).get("sizes")) or {}).get(spec.size) or {}
     else:
@@ -45,22 +57,26 @@ def spec_name(rules: Mapping, spec: Spec) -> str:
 def _size_mul(rules: Mapping, spec: Spec) -> dict | None:
     if spec.type == "shop":
         return None
-    sizes = (((rules.get("production") or {}).get("facilitySizesByType")) or {}).get(spec.type) or {}
+    prod = rules.get("production") or {}
+    sizes = ((prod.get("facilitySizesByType") or {}).get(spec.type)
+             or (prod.get("facilitySizes") if spec.type in PRODUCTION else None) or {})
     return {z: {"산출": v.get("output"), "건설비": v.get("cost")} for z, v in sizes.items() if z in SIZES}
 
 
 def samples(spec: Spec, s: Snapshot, net_30d: Mapping[tuple[int, int], float], measures: Sequence[dict],
             min_days: int) -> list[dict]:
-    """이 종류 · 규모의 실측. 우리 것은 가동 초기가 끝난 시설만(며칠치 숫자는 실적이 아니다)."""
+    """이 종류 · 규모(1차 생산은 생산품까지)의 실측. 우리 것은 가동 초기가 끝난 시설만(며칠치 숫자는 실적이 아니다)."""
     out = []
     for b in s.buildings:
         if (b.type == spec.type and b.size == spec.size and (spec.type != "shop" or b.format == spec.kind)
+                and (not spec.recipe or b.recipe == spec.recipe)
                 and b.ramp_days_left == 0 and (b.x, b.y) in net_30d):
             out.append({"출처": "우리", "위치": [b.x, b.y], "30일 순이익": round(net_30d[(b.x, b.y)]),
                         "인원": b.crew_actual})
     if spec.type != "shop":   # 다른 회사 상점은 형식을 모른다 — 조사하지 않는다
         for m in measures:
-            if m.get("type") == spec.type and m.get("size") == spec.size and (m.get("daysWithData") or 0) >= min_days:
+            if (m.get("type") == spec.type and m.get("size") == spec.size and (m.get("daysWithData") or 0) >= min_days
+                    and (not spec.recipe or m.get("recipe") == spec.recipe)):
                 out.append({"출처": m.get("company"), "위치": [m.get("x"), m.get("y")], "30일 순이익": m.get("profit"),
                             "30일 매출": m.get("revenue"), "인원": m.get("crew"), "조사한 날": m.get("asOfDay")})
     return out
@@ -76,23 +92,42 @@ def _market(spec: Spec, market: Mapping | None) -> dict | None:
             "의사 1명 하루 처리": el.get("perDoctorDaily")}
 
 
+def land_allowance(spec: Spec, pb: Playbook) -> float:
+    return pb.max_rural_land_price if spec.type in PRODUCTION else pb.max_land_price
+
+
+def ap_needed(spec: Spec) -> int:
+    """같은 날 끝낼 행동력 — 1차 생산은 땅 후보를 지도(get_block)에서 찾아 블록 조사(3)가 없다."""
+    return AP_PRODUCE if spec.type in PRODUCTION else AP_INVEST
+
+
 def invest_options(specs: Sequence[Spec], rules: Mapping, s: Snapshot, net_30d: Mapping[tuple[int, int], float],
                    measures: Sequence[dict], pb: Playbook, horizon_days: int,
-                   market: Mapping | None = None) -> tuple[list[Option], dict[str, str]]:
-    """후보(실측 월 수익률 높은 순 → 실측 없음 → 적자) + 관망, 그리고 코드가 뺀 후보와 이유.
+                   market: Mapping | None = None, econ: Mapping[str, dict] | None = None,
+                   ap: int | None = None) -> tuple[list[Option], dict[str, str]]:
+    """후보(실측 월 수익률 높은 순 → 시세 추정 수익률 순 → 근거 없음 → 적자) + 관망, 그리고 코드가 뺀 후보와 이유.
     코드가 빼는 것은 안전 한도뿐이다: 예비금 · 한 번 투자 상한 · 상점 수 상한 · 같은 종류 의료 시설이 최소 인원 미달 ·
-    실측 회수 기간 > 남은 기간."""
+    같은 품목 1차 생산 상한 · 행동력 · 회수 기간 > 남은 기간. econ 은 1차 생산의 시세 계산(produce.economics, 키 = spec.key)."""
     free = s.cash - pb.cash_reserve
     budget = max(0.0, free) * pb.invest_max_cash_share
     n_shops = len(s.shops())
-    good, unknown, bad, excluded = [], [], [], {}
+    econ = econ or {}
+    good, guessed, unknown, bad, excluded = [], [], [], [], {}
     for sp in specs:
         cost = spec_cost(rules, sp)
         if cost is None:
             excluded[sp.key] = "규칙(get_rules)에 건설비가 없다"
             continue
+        if ap is not None and ap < ap_needed(sp):
+            excluded[sp.key] = f"행동력 {ap} < {ap_needed(sp)}(땅 매입 · 건설을 같은 날 끝내야 빈 땅 재산세가 안 붙는다)"
+            continue
         if sp.type == "shop" and n_shops >= pb.max_shops:
             excluded[sp.key] = f"상점 수 {n_shops} ≥ 상한 {pb.max_shops}"
+            continue
+        same = sum(1 for b in s.buildings if sp.recipe and b.type == sp.type and b.recipe == sp.recipe)
+        if sp.type in PRODUCTION and same >= pb.max_same_recipe:
+            excluded[sp.key] = (f"같은 품목({sp.recipe}) 시설 {same}곳 ≥ 상한 {pb.max_same_recipe} — NPC 가 받아 주는 양에 "
+                                f"상한이 있고 많이 팔수록 값이 눌린다")
             continue
         short = [b for b in s.buildings if b.type == sp.type and b.crew_actual < b.crew_min]
         if sp.type in MEDICAL and len(short) >= pb.max_understaffed_medical:
@@ -100,12 +135,17 @@ def invest_options(specs: Sequence[Spec], rules: Mapping, s: Snapshot, net_30d: 
             excluded[sp.key] = (f"같은 종류 {where} — 의사 · 전문의는 시장에 모자란다. 먼저 지은 곳이 "
                                 f"최소 인원을 채워 사람을 구할 수 있다는 게 보일 때까지 겹쳐 짓지 않는다")
             continue
-        if cost + pb.max_land_price > budget:
-            excluded[sp.key] = (f"건설비 ${cost:,.0f} + 땅 상한 ${pb.max_land_price:,.0f} > 예비금 뺀 현금 "
+        land = land_allowance(sp, pb)
+        if cost + land > budget:
+            excluded[sp.key] = (f"건설비 ${cost:,.0f} + 땅 상한 ${land:,.0f} > 예비금 뺀 현금 "
                                 f"${free:,.0f}의 {pb.invest_max_cash_share:.0%}")
             continue
         smp = samples(sp, s, net_30d, measures, pb.measure_min_days)
+        guess = econ.get(sp.key)
         est = statistics.median(x["30일 순이익"] for x in smp) if smp else None
+        basis = "실측" if est is not None else None
+        if est is None and guess is not None:
+            est, basis = float(guess["월 순이익 추정"]), "시세로 계산한 추정(실측 아님)"
         months = 0.2 * cost / est if est and est > 0 else None
         if months is not None and months > horizon_days / 30:
             excluded[sp.key] = f"실측 회수 {months:.1f}개월 > 남은 {horizon_days / 30:.1f}개월"
@@ -121,17 +161,24 @@ def invest_options(specs: Sequence[Spec], rules: Mapping, s: Snapshot, net_30d: 
         if est is None:
             ref = ", ".join(f"{z} ${v['월 순이익 중앙값']:,.0f}({v['표본']}건)" for z, v in others.items())
             summary = f"{name} 짓기 — 건설비 ${cost:,.0f}, 실측 없음" + (f" — 같은 종류 다른 규모 실측: {ref}" if ref else "")
+        elif basis != "실측":
+            summary = (f"{name} 짓기 — 건설비 ${cost:,.0f}, 시세로 계산한 월 순이익 ${est:,.0f}(실측 아님)"
+                       + (f", 월 수익률 {est / cost:.1%}, 가치 손실 ${loss:,.0f}을 {months:.1f}개월에 회수(추정)"
+                          if months is not None else " — 적자 추정"))
         else:
             src = ", ".join(sorted({str(x["출처"]) for x in smp}))
             summary = (f"{name} 짓기 — 건설비 ${cost:,.0f}, 실측 월 순이익 ${est:,.0f}(표본 {len(smp)}개: {src})"
                        + (f", 월 수익률 {est / cost:.1%}, 짓는 순간 가치 손실 ${loss:,.0f}을 {months:.1f}개월에 회수"
                           if months is not None else " — 적자"))
-        data = {"종류": name, "건설비": cost, "땅 상한": pb.max_land_price, "짓는 순간 가치 손실": loss,
-                "월 순이익 추정": est, "월 수익률": round(est / cost, 4) if est is not None else None,
+        data = {"종류": name, "건설비": cost, "땅 상한": land, "짓는 순간 가치 손실": loss,
+                "월 순이익 추정": est, "근거 종류": basis, "월 수익률": round(est / cost, 4) if est is not None else None,
                 "가치 손실 회수 개월": round(months, 2) if months is not None else None,
                 "표본": smp, "같은 종류 다른 규모 실측": others,
                 "내가 가진 같은 종류": sum(1 for b in s.buildings if b.type == sp.type
                                     and (sp.type != "shop" or b.format == sp.kind))}
+        if guess is not None:
+            data["시세 계산"] = guess
+            data["내가 가진 같은 품목"] = same
         mul = _size_mul(rules, sp)
         if mul:
             data["규모 배율(대형 대비)"] = mul
@@ -140,12 +187,15 @@ def invest_options(specs: Sequence[Spec], rules: Mapping, s: Snapshot, net_30d: 
             data["시장"] = mk
         if sp.type in WHERE_HINT:
             data["입지"] = WHERE_HINT[sp.type]
-        opt = Option(f"invest:{sp.key}", summary,
-                     Action("build", {k: v for k, v in sp.build_args(0, 0).items() if k not in ("x", "y")},
-                            AP_INVEST, cost), data)
-        (unknown if est is None else good if est > 0 else bad).append((est / cost if est else 0, opt))
+        args = {k: v for k, v in sp.build_args(0, 0).items() if k not in ("x", "y")}
+        if sp.recipe:
+            args["recipe"] = sp.recipe   # 지은 뒤 설정할 생산품 — runner 가 build 인자에서 뺀다
+        opt = Option(f"invest:{sp.key}", summary, Action("build", args, ap_needed(sp), cost), data)
+        group = (unknown if est is None else bad if est <= 0 else good if basis == "실측" else guessed)
+        group.append((est / cost if est else 0, opt))
     good.sort(key=lambda t: -t[0])
-    return [o for _, o in good + unknown + bad] + [HOLD], excluded
+    guessed.sort(key=lambda t: -t[0])
+    return [o for _, o in good + guessed + unknown + bad] + [HOLD], excluded
 
 
 def fresh_measures(measures: Sequence[dict], day: int, pb: Playbook) -> list[dict]:
@@ -161,18 +211,21 @@ def fresh_measures(measures: Sequence[dict], day: int, pb: Playbook) -> list[dic
     return sorted(latest.values(), key=lambda m: -m["day"])
 
 
-def scout_options(ranking: Mapping, world: Mapping, me: int | None, specs: Sequence[Spec], measures: Sequence[dict],
+def scout_options(ranking: Mapping, world: Mapping, me: int | None, prefer: Sequence[str], measures: Sequence[dict],
                   day: int, pb: Playbook) -> list[Option]:
-    """가치 상위 회사의 시설 가운데, 아직 실측이 없는 종류 · 규모마다 하나(순위가 높은 회사 것)."""
+    """가치 상위 회사의 시설 가운데, 아직 실측이 없는 종류 · 규모마다 하나 — 우리가 지을 수 있는 종류에 한하지 않는다
+    (무엇으로 돈을 버는지 알아야 전략을 고친다). 상점은 형식을 몰라 뺀다. prefer(전략이 확인하고 싶은 종류)를 먼저,
+    그다음 순위가 높은 회사 것."""
     order = [c for c in ranking.get("ranking") or [] if c.get("id") != me][:pb.scout_top]
     pos = {c["id"]: i for i, c in enumerate(order)}
     company = {c["id"]: c for c in order}
-    wanted = {(sp.type, sp.size) for sp in specs if sp.type != "shop"}
     have = {(m.get("type"), m.get("size")) for m in fresh_measures(measures, day, pb)
             if (m.get("daysWithData") or 0) >= pb.measure_min_days}
+    first = set(prefer)
     cands = sorted((b for b in world.get("buildings") or []
-                    if b.get("companyId") in pos and not b.get("closed") and (b.get("type"), b.get("size")) in wanted - have),
-                   key=lambda b: (pos[b["companyId"]], b.get("id", 0)))
+                    if b.get("companyId") in pos and not b.get("closed") and b.get("type") != "shop"
+                    and (b.get("type"), b.get("size")) not in have),
+                   key=lambda b: (b.get("type") not in first, pos[b["companyId"]], b.get("id", 0)))
     out, seen = [], set()
     for b in cands:
         k = (b["type"], b["size"])
@@ -187,7 +240,7 @@ def scout_options(ranking: Mapping, world: Mapping, me: int | None, specs: Seque
             f"최근 30일 매출 · 순이익 · 인원을 본다. 이 종류 · 규모는 아직 실측이 없다",
             Action("survey_facility", {"x": b["x"], "y": b["y"]}, AP_SCOUT, 0),
             {"회사": c.get("name"), "순위": c.get("rank"), "종류": b["type"], "규모": b["size"], "위치": [b["x"], b["y"]],
-             "조사 뒤": "결과는 실측으로 기록되어 투자처 비교에 쓰인다(행동력 2 — 그날 확장에 쓸 행동력이 줄어든다)"}))
+             "조사 뒤": "결과는 실측으로 기록되어 투자처 비교 · 전략 점검에 쓰인다(행동력 2 — 그날 확장에 쓸 행동력이 줄어든다)"}))
         if len(out) >= pb.scout_options_n:
             break
     return out
@@ -200,4 +253,4 @@ def measure_from(res, day: int) -> dict | None:
     return {"day": day, "x": res["x"], "y": res["y"], "type": res.get("type"), "size": res.get("size", ""),
             "company": res.get("company"), "companyId": res.get("companyId"), "revenue": res.get("revenue"),
             "profit": res.get("profit"), "crew": res.get("crew"), "daysWithData": res.get("daysWithData"),
-            "asOfDay": res.get("asOfDay")}
+            "asOfDay": res.get("asOfDay"), **({"recipe": res["recipe"]} if res.get("recipe") else {})}

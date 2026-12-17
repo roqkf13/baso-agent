@@ -41,6 +41,7 @@ def snapshot_from(status: dict, economy: dict | None) -> Snapshot:
                 for i in b.get("items") or []),
             format=b.get("format") or "",
             wage_per_head=float((b.get("crew") or {}).get("wagePerHead") or 0),
+            recipe=b.get("recipe") or "", auto_sell=b.get("autoSell"),
         ))
     return Snapshot(
         season_id=status["season"]["id"],

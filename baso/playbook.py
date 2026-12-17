@@ -31,6 +31,7 @@ class Playbook:
     min_net_30d_to_expand: float = 0.0
     shop_cap_limited_ratio: float = 0.5       # 품목의 절반 이상이 처리 한도에 막히면 인원을 최대로
     clinic_wage_while_hiring: float = 1.3     # 실측: 1.1 은 약 5일에 1명, 1.3 은 약 10일에 3명
+    clinic_wage_settled: float = 1.0          # 다 채운 뒤 되돌릴 임금 — 하이쿠가 인건비와 이직 위험을 보고 고른다
     # 투자처 — 하이쿠가 이 후보 가운데 업종 · 규모를 고른다(비우면 위의 상점 한 가지만 짓는 옛 흐름).
     # 코드가 짓고 돌릴 수 있는 종류만 둔다: 상점(품목 · 값 설정), 비급여 의료(인원 · 임금 설정). 의원(급여)은 MCP build 가 막혀 뺐다.
     # 2026-12-17 21시: 의료(미용 · 성형)를 뺐다 — 도시 수요를 이미 플레이어가 거의 다 받는다(미용 1,722명 중 1,415,
@@ -38,7 +39,18 @@ class Playbook:
     invest_specs: tuple[tuple[str, str, str], ...] = (
         ("shop", "convenience", "small"), ("shop", "mart", "small"),
     )
-    invest_max_cash_share: float = 0.5       # 한 번 투자(건설비 + 땅 상한)는 예비금을 뺀 현금의 이 비율까지
+    # 1차 생산(설계 docs/superpowers/specs/2026-12-17-operating-strategy-design.md) — 하이쿠가 품목 · 종류를 고른다.
+    # 설비 라인을 따로 사야 하는 품목(온실 · 돼지 · 소 · 양식)은 코드가 라인 설치를 몰라 뺀다(produce.free_recipes).
+    production_types: tuple[str, ...] = ("farm", "orchard", "ranch")
+    production_sizes: tuple[str, ...] = ("large",)   # 상위 회사가 짓는 규모 · 인원 실측(30명)이 있는 규모
+    production_crew: tuple[tuple[str, int], ...] = (("large", 30),)   # 남의 대형 농장 · 목장 조사 실측(게임 252일)
+    production_top_n: int = 6                # 투자 후보로 보일 1차 생산 품목 수(시세 추정 수익률 순) — 후보가 많으면 하이쿠 입력만 커진다
+    production_wage_level: float = 1.0       # 1차 산업은 실업률 2.5% · 미충원 0 — 웃돈 없이 채용된다
+    max_same_recipe: int = 3                 # 같은 품목 시설 상한 — NPC 가 받아 주는 양에 상한이 있고 많이 팔수록 값이 눌린다
+    max_rural_land_price: float = 300_000    # 1차 생산 땅값 상한(관문 근처 교외 · 농지는 $4만 안팎)
+    land_slack: float = 2.0                  # 땅 후보 값은 시즌 시작 값 — 그 뒤 오른 몫을 이만큼 봐준다(그보다 비싸면 서버가 안 판다)
+    land_blocks_n: int = 4                   # 땅 후보를 찾는 관문 근처 블록 수(get_block 은 행동력이 안 든다)
+    invest_max_cash_share: float = 0.6       # 한 번 투자(건설비 + 땅 상한)는 예비금을 뺀 현금의 이 비율까지
     measure_max_age_days: int = 90           # 다른 회사 시설 조사 결과를 실측으로 쓰는 기간(게임 일)
     measure_min_days: int = 20               # 기록이 이보다 짧은 조사 결과는 실측으로 치지 않는다
     scout_top: int = 10                      # 조사할 시설을 찾는 가치 상위 회사 수
@@ -51,6 +63,11 @@ class Playbook:
     history_days: int = 8                    # 유지 선택지 · 되돌아보기에 날마다 보여 주는 시설별 최근 날 수
     history_span_days: int = 30              # 직원 목표를 바꾼 날 · 방향 바뀜을 세는 기간 — 오르내림 주기가 열흘 안팎(2026-12-17)
     max_lessons: int = 8                     # 하이쿠가 남기는 교훈 수 상한
+    strategy_every_days: int = 20            # 전략 점검(하이쿠가 운영 전략을 다시 씀) 간격(게임 일) — 실제 약 40분
+    max_debt_ratio: float = 0.5              # 빚 상한: 땅 · 건물 평가 대비(서버 담보 한도보다 작으면 이것). 전략의 빚 목표는 이 안에서
+    loan_step: float = 5_000_000             # 한 번에 빌리는 상한
+    min_loan: float = 500_000                # 이보다 적게는 빌리지 않는다
+    loan_min_roi: float = 0.03               # 빚을 내 지을 후보의 실측 월 수익률 하한(담보 금리 연 7% 대 — 월 0.6%)
     windows: tuple[tuple[str, str, str, str], ...] = (   # (이름, 시작 UTC, 끝 UTC, 토큰 환경변수)
         ("리허설", "2026-12-17T00:00:00Z", "2026-12-18T09:00:00Z", "BASO_TOKEN_REHEARSAL"),
         ("본대회", "2026-12-19T01:00:00Z", "2026-12-19T08:00:00Z", "BASO_TOKEN_MAIN"),

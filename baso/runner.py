@@ -6,6 +6,7 @@ import json
 import os
 import re
 import time
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -13,18 +14,22 @@ from typing import Any, Callable
 from baso.decide import Decider, decide
 from baso.growth import (AP_BUILD, Plan, block_options, cell_options, facility_config, may_expand, payback_months,
                          shop_config)
-from baso.invest import (AP_INVEST, AP_SCOUT, fresh_measures, invest_options, measure_from, scout_options)
+from baso.invest import (AP_INVEST, AP_PRODUCE, AP_SCOUT, fresh_measures, invest_options, measure_from, scout_options)
 from baso.mcp import AuthError, ResultUnknown, ServerUnavailable, ToolError
 from baso.model import Action, Decision, Option, Snapshot, Spec, Usage
 from baso.owner import run_report, serve_owner
-from baso.llm import REVIEW_SYSTEM
+from baso.llm import REVIEW_SYSTEM, STRATEGY_SYSTEM
 from baso.playbook import Playbook
+from baso.produce import PRODUCTION, blocks_near_gates, land_options, production_config, production_specs
+from baso.strategy import (CANNOT, SEED, SEED_MEASURES, STRATEGY_SCHEMA, STRATEGY_TASK, brief, company_view, debt_state,
+                           economics_view, facility_view, keep_strategy, labor_view, loan_for, measure_view,
+                           medical_view, priority_keys, top_view, wanted_types, with_loan)
 from baso.review import LESSON_SCHEMA, REVIEW_TASK, due, facility_rows, history, invest_results, keep_lessons, with_history
 from baso.rules import upkeep_options
 from baso.snapshot import net_30d_from, snapshot_from
 
 MUTATING_TOOLS = frozenset({"create_company", "survey_block", "buy_land", "build", "configure_building",
-                            "survey_facility"})   # survey_facility 은 판을 안 바꾸지만 행동력을 쓴다 — 다시 보내지 않는다
+                            "survey_facility", "take_loan"})   # survey_facility 은 판을 안 바꾸지만 행동력을 쓴다 — 다시 보내지 않는다
 PRICE_IN, PRICE_OUT = 0.10e-6, 0.50e-6   # claude-haiku-5-5, 달러 / 토큰
 REAL_SECONDS_PER_GAME_DAY = 120
 WAIT_RETRY_SECONDS = 10      # 다음 날 대기가 실패하거나 아직 안 넘어갔을 때 쉬는 시간
@@ -61,6 +66,7 @@ class DecisionLog:
         self._plans: dict[tuple, dict] = {}   # 산 땅에 지을 것 — 건설이 실패해도 다음 실행이 같은 것을 짓게
         self._facilities: list[dict] = []     # 틱마다 시설별 상태(직원 · 어제 순이익) — 조정 전후를 견준다
         self._lesson: dict | None = None      # 가장 최근 되돌아보기(교훈 목록 전체)
+        self._strategy: dict | None = None    # 가장 최근 운영 전략(처음엔 설계자, 그 뒤 하이쿠)
         self.session: list[dict] = []     # 이 실행에서 쓴 기록 전부 — 끝날 때 주인 보고를 만든다
         mine = re.compile(r"^\d{4}-\d{2}-\d{2}" + re.escape(self.suffix) + "$")
         files = sorted(p for p in self.dir.glob("*.jsonl") if mine.match(p.name))
@@ -73,7 +79,7 @@ class DecisionLog:
                     continue
                 if scope is not None and rec.get("scope") != scope:
                     continue
-                if old and rec.get("kind") not in ("plan", "lesson"):
+                if old and rec.get("kind") not in ("plan", "lesson", "strategy", "measure"):
                     continue
                 self._keep(rec)
 
@@ -100,6 +106,8 @@ class DecisionLog:
             self._facilities = (self._facilities + [rec])[-60:]
         elif kind == "lesson":
             self._lesson = rec
+        elif kind == "strategy" and isinstance(rec.get("strategy"), dict):
+            self._strategy = rec
 
     def measures(self) -> list[dict]:
         return list(self._measures)
@@ -123,6 +131,17 @@ class DecisionLog:
         day = (self._lesson or {}).get("day")
         return day if isinstance(day, int) else None
 
+    def strategy(self) -> dict | None:
+        return (self._strategy or {}).get("strategy")
+
+    def strategy_meta(self) -> dict:
+        r = self._strategy or {}
+        return {"쓴 이": r.get("author"), "쓴 날(게임 일)": r.get("day")}
+
+    def strategy_day(self) -> int | None:
+        day = (self._strategy or {}).get("day")
+        return day if isinstance(day, int) else None
+
     @staticmethod
     def _line(r: dict) -> str:
         k = r["kind"]
@@ -134,6 +153,10 @@ class DecisionLog:
             return f"[행동] {r['tool']} {_brief(r['args'], 120)} → {tail}"
         if k == "facilities":
             return f"[facilities] 게임 {r.get('day')}일 · 시설 {len(r.get('rows') or [])}곳의 직원 · 어제 순이익"
+        if k == "strategy":
+            st = r.get("strategy") or {}
+            return (f"[strategy] 게임 {r.get('day')}일 {r.get('author')} — {_brief(st.get('방향', ''), 160)} · 우선 "
+                    f"{', '.join(priority_keys(st))} · 빚 목표 {st.get('빚 목표 비율')}")
         rest = {key: v for key, v in r.items() if key not in ("t", "kind")}
         return f"[{k}] {_brief(rest, 300)}"
 
@@ -225,9 +248,15 @@ class _Tick:
         return d
 
     # 3 · 4단계: 설정 안 된 상점 설정, 놀리는 내 땅에 짓기 — 판단 없음(규칙)
+    def economy(self) -> dict:
+        """get_economy 를 읽고 원본을 memo 에 둔다 — 전략 점검이 대출 한도 · 시설별 인건비를 본다."""
+        econ = self.client.call("get_economy")
+        self.memo["economy_raw"] = econ
+        return econ
+
     def settle(self, status: dict | None = None) -> tuple[dict, Snapshot]:
         status = status or self.client.call("get_status")
-        s = snapshot_from(status, self.client.call("get_economy"))
+        s = snapshot_from(status, self.economy())
         self._configure_new(s)
         world = self.client.call("get_world", {"withLand": True, "companyIds": [s.company_id]})
         mine = s.company_id
@@ -248,11 +277,11 @@ class _Tick:
                 new.append((x, y, spec))
         if new:
             status = self.client.call("get_status")
-            s = snapshot_from(status, self.client.call("get_economy"))
+            s = snapshot_from(status, self.economy())
             self._configure_new(s)
-            for x, y, spec in new:   # 상점 밖(의료)은 지은 날 인원 최대 · 채용 임금 — 의사는 채용이 느리다
+            for x, y, spec in new:   # 의료는 지은 날 인원 최대 · 채용 임금 — 의사는 채용이 느리다(1차 생산은 _configure_new)
                 b = next((b for b in s.buildings if (b.x, b.y) == (x, y)), None)
-                if spec.type != "shop" and b is not None:
+                if spec.type not in ("shop", *PRODUCTION) and b is not None:
                     self.do(Action("configure_building", facility_config(b, self.pb)))
         return status, s
 
@@ -260,7 +289,8 @@ class _Tick:
         """산 땅에 지을 것 — 투자처 결정 때 남긴 계획, 없으면 플레이북의 상점."""
         rec = self.log.plan_at(x, y)
         if rec and rec.get("type") and rec.get("size"):
-            return Spec(rec["type"], rec.get("format") or "", rec["size"]), float(rec.get("cost") or self.pb.shop_cost)
+            return (Spec(rec["type"], rec.get("format") or "", rec["size"], rec.get("recipe") or ""),
+                    float(rec.get("cost") or self.pb.shop_cost))
         return Spec("shop", self.pb.shop_kind, self.pb.shop_size), self.pb.shop_cost
 
     def retail_base(self, s: Snapshot) -> dict[str, float] | None:
@@ -281,6 +311,10 @@ class _Tick:
                 if "catalog" not in self.memo:
                     self.memo["catalog"] = self.client.call("get_catalog")
                 self.do(Action("configure_building", shop_config(b.id, self.memo["catalog"], b.crew_max, self.pb)))
+        for b in s.buildings:   # 1차 생산 시설이 지을 때 정한 생산품 · 자동 판매가 아니면 맞춘다(건설 다음 설정이 실패했어도).
+            plan = self.log.plan_at(b.x, b.y) or {}   # 게임이 기본 생산품을 넣어 둘 수 있어(의원은 internal) 자동 판매까지 본다
+            if b.type in PRODUCTION and plan.get("recipe") and (b.recipe != plan["recipe"] or b.auto_sell is not True):
+                self.do(Action("configure_building", production_config(b.id, plan["recipe"], b.crew_max, self.pb)))
 
     def situation(self, status: dict, s: Snapshot, net: dict, horizon: int) -> dict:
         base = {
@@ -291,17 +325,23 @@ class _Tick:
                     for b in s.buildings],
             "시설 30일 순이익": {f"{x},{y}": v for (x, y), v in net.items()},
         }
+        strategy = brief(self.log.strategy())
+        if strategy:   # 운영 전략 — 처음엔 설계자, 그 뒤 전략 점검에서 하이쿠가 다시 쓴다
+            base["지금 전략"] = {**self.log.strategy_meta(), **strategy}
         lessons = self.log.lessons()
         if lessons:   # 되돌아보기에서 하이쿠가 직접 쓴 교훈 — 다음 결정마다 함께 간다
             base["내가 남긴 교훈"] = [f"{x['교훈']} (근거: {x['근거']})" if x.get("근거") else x["교훈"] for x in lessons]
-        if self.pb.invest_specs:
+        if self.pb.invest_specs or self.pb.production_types:
             return {**base,
                     "가동 초기라 실적에서 뺀 시설": {
                         f"{b.type}{'/' + b.format if b.format else ''} ({b.x},{b.y})":
                             f"가동 초기 {b.ramp_days_left}일 남음 — 30일 순이익 {net.get((b.x, b.y), 0):,.0f} 는 며칠치라 아직 실적이 아니다"
                         for b in s.buildings if b.ramp_days_left > 0},
                     "운영 수치": {"예비 현금": self.pb.cash_reserve, "땅 상한": self.pb.max_land_price,
-                               "한 번 투자 상한": f"예비금 뺀 현금의 {self.pb.invest_max_cash_share:.0%}"},
+                               "1차 생산 땅 상한": self.pb.max_rural_land_price,
+                               "한 번 투자 상한": f"예비금 뺀 현금의 {self.pb.invest_max_cash_share:.0%}",
+                               "같은 품목 1차 생산 상한": self.pb.max_same_recipe,
+                               "빚 상한(땅 · 건물 평가 대비)": self.pb.max_debt_ratio},
                     "최근 결정": self.log.recent()}
         return {
             **base,
@@ -345,7 +385,12 @@ def tick(client, decider: Decider | None, pb: Playbook, log: DecisionLog, *, hor
         finance, net, finance_ok = None, {}, False
     if s.buildings:   # 그날 아침 시설별 상태 — 다음 결정 · 되돌아보기가 조정 전후를 견준다
         log.write("facilities", day=s.day_index, rows=facility_rows(s, finance))
+    if log.strategy() is None:   # 처음 전략 — 설계자(Claude Code)가 게임 252일 자료로 쓴 씨앗. 그 뒤는 하이쿠가 고친다
+        log.write("strategy", day=s.day_index, author="설계자(Claude Code)", strategy=SEED)
+        for m in SEED_MEASURES:
+            log.write("measure", day=m["asOfDay"], **m, note="설계자가 처음 전략을 세우며 survey_facility 로 조사")
     _review(t, s, finance)
+    _strategy_review(t, s, finance, net, horizon)
     # 5. 유지 — 하이쿠가 여럿 고른다. 선택지마다 그 시설의 최근 조정과 실적을 붙인다
     upkeep = with_history(upkeep_options(s, pb, t.retail_base(s)), log.facilities(), log.decisions(), pb.history_days,
                           pb.history_span_days)
@@ -358,7 +403,7 @@ def tick(client, decider: Decider | None, pb: Playbook, log: DecisionLog, *, hor
     if not finance_ok and s.buildings:
         log.write("check", what="확장 허가", ok=False,
                   why="재무를 못 읽어 기존 시설 순이익을 모른다 — 이번엔 확장 판단을 미룬다")
-    elif pb.invest_specs:
+    elif pb.invest_specs or pb.production_types:
         _grow(t, status, s, net, horizon)
     else:
         ok, why = may_expand(s, net, pb, horizon, idle_lots=len(t.idle))
@@ -396,6 +441,41 @@ def _review(t: _Tick, s: Snapshot, finance: dict | None) -> None:
                 lessons=keep_lessons(out, t.pb.max_lessons))
 
 
+def _strategy_review(t: _Tick, s: Snapshot, finance: dict | None, net: dict, horizon: int) -> None:
+    """전략 점검 — strategy_every_days 마다 하이쿠가 설계자가 본 것과 같은 자료(회사 가치 추이 · 상위 회사 구성 · 조사 실측 ·
+    1차 생산 시세 계산 · 의료 · 노동 시장 · 투자 예상 대비 실적)를 보고 운영 전략을 다시 쓴다(행동력 안 듦).
+    실패하면 지난 전략을 그대로 쓴다."""
+    writer = t.decider if hasattr(t.decider, "write") else None
+    if writer is None or not due(t.log.strategy_day(), s.day_index, t.pb.strategy_every_days):
+        return
+    report = _read(t, "report", "get_company_report")
+    ranking, world = _top(t, s)
+    measures = fresh_measures(t.log.measures(), s.day_index, t.pb)
+    _, econ = _production(t, s, measures)
+    ctx = {"오늘(게임 일)": s.day_index, "남은 일수": horizon,
+           "회사": company_view(report, debt_state(report, t.memo.get("economy_raw"))),
+           "우리 시설": facility_view(s.buildings, net, t.memo.get("economy_raw")),
+           "가치 상위 회사": top_view(ranking, world, s.company_id),
+           "조사한 남의 시설 실적(최근 30일)": measure_view(measures),
+           "1차 생산 시세 계산(추정 수익률 상위)": economics_view(econ),
+           "의료 시장(하루)": medical_view(_read(t, "medical", "get_medical_market")),
+           "노동 시장": labor_view(_read(t, "labor", "get_labor_market")),
+           "코드가 짓고 돌릴 수 있는 후보": [Spec(*x).key for x in t.pb.invest_specs] + sorted(econ),
+           "코드가 아직 못 하는 것": CANNOT,
+           "빚 상한(땅 · 건물 평가 대비)": t.pb.max_debt_ratio,
+           "지난 전략": {**t.log.strategy_meta(), **(t.log.strategy() or {})},
+           "내가 남긴 교훈": t.log.lessons(),
+           "투자 예상과 실적": invest_results(t.log.plans(), s, finance, t.log.decisions()),
+           "최근 결정": t.log.recent(10)}
+    try:
+        out, used = writer.write(STRATEGY_TASK, ctx, STRATEGY_SCHEMA, system=STRATEGY_SYSTEM)
+    except Exception as e:
+        t.log.write("note", text=f"전략 점검을 못 했다 — 지난 전략을 그대로 쓴다({type(e).__name__})")
+        return
+    t.usage = t.usage + (used or Usage())
+    t.log.write("strategy", day=s.day_index, author="하이쿠(전략 점검)", strategy=keep_strategy(out or {}, t.pb))
+
+
 def _read(t: _Tick, key: str, tool: str, args: dict | None = None):
     """이번 실행에서 한 번 읽는 공개 자료(행동력 안 듦). 못 읽으면 None 을 기억해 다시 부르지 않는다."""
     if key not in t.memo:
@@ -416,21 +496,22 @@ def _top(t: _Tick, s: Snapshot) -> tuple[dict | None, dict | None]:
     return ranking, _read(t, "top_world", "get_world", {"withLand": True, "companyIds": ids})
 
 
-def _scout(t: _Tick, status: dict, s: Snapshot, net: dict, horizon: int, specs: list[Spec],
-           measures: list[dict]) -> int:
-    """실측이 없는 종류 · 규모가 있으면 상위 회사 시설을 조사할지 하이쿠에게 묻는다. 쓴 행동력을 돌려준다."""
-    wanted = {(sp.type, sp.size) for sp in specs if sp.type != "shop"}
-    have = {(m.get("type"), m.get("size")) for m in measures if (m.get("daysWithData") or 0) >= t.pb.measure_min_days}
-    if not wanted - have or t.memo.get("scout_empty"):
+def _scout(t: _Tick, status: dict, s: Snapshot, net: dict, horizon: int, measures: list[dict]) -> int:
+    """상위 회사가 가진 종류 · 규모 가운데 실측이 없는 것이 있으면 조사할지 하이쿠에게 묻는다. 쓴 행동력을 돌려준다.
+    우리가 지을 수 있는 종류에 한하지 않는다 — 무엇으로 돈을 버는지 알아야 전략을 고친다."""
+    if t.memo.get("scout_empty"):
         return 0
     ranking, world = _top(t, s)
-    opts = scout_options(ranking, world, s.company_id, specs, measures, s.day_index, t.pb) if ranking and world else []
+    known = sorted({b.get("type") for b in (world or {}).get("buildings") or [] if b.get("type")})
+    prefer = wanted_types(t.log.strategy(), known)
+    opts = scout_options(ranking, world, s.company_id, prefer, measures, s.day_index, t.pb) if ranking and world else []
     if not opts:
         t.memo["scout_empty"] = True
-        t.log.write("note", text="조사할 상위 회사 시설이 없다(실측이 없는 종류 · 규모를 가진 회사가 없다)")
+        t.log.write("note", text="조사할 상위 회사 시설이 없다(상위 회사의 종류 · 규모를 모두 실측했다)")
         return 0
     situation = {**t.situation(status, s, net, horizon),
-                 "실측이 없는 종류 · 규모": sorted(f"{a} {b}" for a, b in wanted - have),
+                 "실측이 없는 종류 · 규모": sorted({f"{o.data['종류']} {o.data['규모']}" for o in opts}),
+                 "전략이 먼저 보려는 종류": prefer,
                  "하루 조사 상한": t.pb.scout_max}
     d = t.choose("시장 조사", situation, opts, "any")
     spent = 0
@@ -463,8 +544,7 @@ def _invest_context(t: _Tick, s: Snapshot, net: dict, excluded: dict) -> dict:
         "계산": "월 수익률 = 실측 월 순이익 ÷ 건설비. 실측은 우리 시설(가동 초기 제외)의 최근 30일 순이익과 다른 회사 "
                 "시설을 조사(survey_facility)한 최근 30일 순이익이다. 땅값은 따로 들지만 산 값 그대로 가치에 남는다",
         "후보에서 뺀 것(코드의 안전 한도)": excluded,
-        "코드가 아직 짓고 돌릴 수 없는 종류": "의원(급여 진료 — MCP build 가 진료과를 못 받는다), 공장 · 농장 · 목장 · 광산 · "
-                                     "유정 · 스튜디오 · 병원 등(생산 · 장비 설정을 아직 못 한다)",
+        "코드가 아직 짓고 돌릴 수 없는 종류": CANNOT,
         "의료 인력 시장": {name: {"시장 월급": (labor.get(job) or {}).get("wage"),
                               "채우지 못한 자리": (labor.get(job) or {}).get("unfilled"),
                               "실업률(%)": (labor.get(job) or {}).get("unemployment")}
@@ -474,26 +554,46 @@ def _invest_context(t: _Tick, s: Snapshot, net: dict, excluded: dict) -> dict:
     }
 
 
+def _production(t: _Tick, s: Snapshot, measures: list[dict]) -> tuple[list[Spec], dict[str, dict]]:
+    """1차 생산 후보와 시세 계산 — 규칙 · 카탈로그 · 시세 · 노동 시장을 이번 실행에서 한 번씩 읽는다(행동력 없음)."""
+    if not t.pb.production_types:
+        return [], {}
+    rules, labor = _read(t, "rules", "get_rules"), _read(t, "labor", "get_labor_market")
+    market = _read(t, "market", "get_market", {"days": 30})
+    if "catalog" not in t.memo:
+        _read(t, "catalog", "get_catalog")
+    catalog = t.memo.get("catalog")
+    if not (rules and labor and market and catalog):
+        return [], {}
+    keep = priority_keys(t.log.strategy()) + [f"{m.get('type')}:{m.get('size')}:{m.get('recipe')}" for m in measures
+                                              if m.get("recipe")]
+    keep += [f"{b.type}:{b.size}:{b.recipe}" for b in s.buildings if b.type in PRODUCTION and b.recipe]
+    return production_specs(rules, catalog, market, labor, t.pb, keep)
+
+
 def _grow(t: _Tick, status: dict, s: Snapshot, net: dict, horizon: int) -> None:
     if t.idle:
         t.log.write("check", what="확장 허가", ok=False, why=f"사 놓고 못 지은 내 땅 {len(t.idle)}칸 — 먼저 짓는다")
         return
-    specs = [Spec(*x) for x in t.pb.invest_specs]
     measures = fresh_measures(t.log.measures(), s.day_index, t.pb)
+    prod, econ = _production(t, s, measures)
+    specs = [Spec(*x) for x in t.pb.invest_specs] + prod
+    least = min((AP_PRODUCE if sp.type in PRODUCTION else AP_INVEST) for sp in specs) if specs else AP_INVEST
     ap = s.ap_left
     if ap >= AP_SCOUT:
-        ap -= _scout(t, status, s, net, horizon, specs, measures)
+        ap -= _scout(t, status, s, net, horizon, measures)
         measures = fresh_measures(t.log.measures(), s.day_index, t.pb)
-    if ap < AP_INVEST:
+    if ap < least:
         t.log.write("check", what="확장 허가", ok=False,
-                    why=f"행동력 {ap} < {AP_INVEST}(조사 · 매입 · 건설을 같은 날 끝내야 빈 땅 재산세가 안 붙는다)")
+                    why=f"행동력 {ap} < {least}(땅 매입 · 건설을 같은 날 끝내야 빈 땅 재산세가 안 붙는다)")
         return
     rules = _read(t, "rules", "get_rules")
     if not rules:
         t.log.write("check", what="확장 허가", ok=False, why="규칙(get_rules)을 못 읽어 건설비를 모른다")
         return
-    options, excluded = invest_options(specs, rules, s, net, measures, t.pb, horizon,
-                                       _read(t, "medical", "get_medical_market"))
+    medical = _read(t, "medical", "get_medical_market")
+    options, excluded = invest_options(specs, rules, s, net, measures, t.pb, horizon, medical, econ, ap)
+    options = options[:-1] + _loan_options(t, s, net, horizon, specs, rules, measures, medical, econ, ap, options) + options[-1:]
     if len(options) == 1:   # 관망만
         t.log.write("check", what="확장 허가", ok=False, why=f"투자할 수 있는 후보가 없다 — {excluded}")
         return
@@ -507,11 +607,77 @@ def _grow(t: _Tick, status: dict, s: Snapshot, net: dict, horizon: int) -> None:
     pick = next(o for o in options if o.id == d.chosen[0])
     if pick.action is None:
         return
+    loan = pick.data.get("대출")
+    if loan:   # 「대출 뒤 짓기」 — 빌리고 곧바로 그 후보를 짓는다. 한 실행에 한 번만
+        if t.do(Action("take_loan", {"kind": "secured", "amount": loan["금액"]}, 0, 0)) is None:
+            return
+        t.memo["borrowed"] = True
+        t.memo.pop("report", None)
+        if not t.dry_run:
+            status, s = t.settle()
     a = pick.action.args
-    spec = Spec(a["type"], a.get("kind", ""), a["size"])
+    spec = Spec(a["type"], a.get("kind", ""), a["size"], a.get("recipe", ""))
     plan = Plan(spec, pick.data.get("종류", spec.key), pick.action.cost, pick.data.get("월 순이익 추정"),
                 t.pb.min_shop_distance if spec.type == "shop" else t.pb.min_clinic_distance, pick.data.get("입지", ""))
-    _expand(t, status, s, net, horizon, plan)
+    if spec.type in PRODUCTION:
+        _produce(t, status, s, net, horizon, plan)
+    else:
+        _expand(t, status, s, net, horizon, plan)
+
+
+def _loan_options(t: _Tick, s: Snapshot, net: dict, horizon: int, specs: list[Spec], rules: dict,
+                  measures: list[dict], medical, econ: dict, ap: int, options: list[Option]) -> list[Option]:
+    """돈이 모자라 못 짓는 실측 좋은 후보를 「담보 대출 뒤 짓기」로 — 전략의 빚 목표가 있고 이번 실행에 아직 안 빌렸을 때만.
+    금액은 모자란 만큼만, 한도 안에서(strategy.loan_for). 투자처 결정에서 하이쿠가 고르면 빌리고 바로 그 후보를 짓는다."""
+    target = float((t.log.strategy() or {}).get("빚 목표 비율") or 0)
+    if target <= 0 or t.memo.get("borrowed"):
+        return []
+    have = {o.id for o in options}
+    richer = replace(s, cash=s.cash + t.pb.loan_step)
+    more, _ = invest_options(specs, rules, richer, net, measures, t.pb, horizon, medical, econ, ap)
+    blocked = [o for o in more if o.action is not None and o.id not in have and o.data.get("근거 종류") == "실측"]
+    if not blocked:   # 못 짓는 실측 후보가 없으면 빚 이야기를 꺼내지 않는다(회사 보고도 안 읽는다)
+        return []
+    debt = debt_state(_read(t, "report", "get_company_report"), t.memo.get("economy_raw"))
+    if not debt:
+        return []
+    out = []
+    for o in blocked:
+        amount = loan_for(debt, target, o, s.cash, t.pb)
+        if amount:
+            out.append(with_loan(o, amount, debt))
+    return out
+
+
+def _produce(t: _Tick, status: dict, s: Snapshot, net: dict, horizon: int, plan: Plan) -> None:
+    """1차 생산 — 관문 근처 블록을 지도(get_block, 행동력 없음)에서 보고 땅을 골라 사면, 같은 날 짓고 생산품을 정한다."""
+    if "overview" not in t.memo:
+        t.memo["overview"] = t.client.call("get_map_overview")
+    overview = t.memo["overview"]
+    blocks = {}
+    for b in blocks_near_gates(overview, t.pb.land_blocks_n):
+        got = _read(t, f"block:{b}", "get_block", {"block": b})
+        if got:
+            blocks[b] = got
+    cells = land_options(blocks, overview, plan.spec, plan.name, plan.cost, plan.est_month, t.pb)
+    cells = [o for o in cells if o.id not in t.memo["skip"]]
+    if not any(o.action for o in cells):
+        t.log.write("note", text=f"{plan.name}을 지을 땅 후보가 관문 근처 {len(blocks)}블록에 없다(값 · 태그)")
+        return
+    situation = {**t.situation(status, s, net, horizon),
+                 "지을 것": {"종류": plan.name, "건설비": plan.cost, "월 순이익 추정": plan.est_month, "입지": plan.hint}}
+    d = t.choose("매입 칸", situation, cells, "one")
+    cell = next(o for o in cells if o.id == d.chosen[0])
+    if cell.action is None:
+        return
+    x, y = cell.action.args["x"], cell.action.args["y"]
+    # 계획은 사기 전에 — 매입 결과를 모르는데 실제로 팔렸으면 다음 정산이 계획 없는 땅에 기본 상점을 지을 수 있다(검토)
+    t.log.write("plan", x=x, y=y, spec=plan.spec.key, type=plan.spec.type, format=plan.spec.kind, size=plan.spec.size,
+                recipe=plan.spec.recipe, cost=plan.cost, day=s.day_index, est_month=plan.est_month)
+    t.memo["skip"].add(cell.id)   # 샀든 거절됐든 이번 실행에선 다시 내지 않는다(블록 지도는 실행 내내 캐시)
+    if t.do(cell.action) is None:
+        return
+    t.settle()
 
 
 def _expand(t: _Tick, status: dict, s: Snapshot, net: dict, horizon: int, plan: Plan | None = None) -> None:
@@ -612,7 +778,7 @@ def run(client, decider: Decider | None, pb: Playbook, log: DecisionLog, *, unti
 
 def _report_to_owner(client, log: DecisionLog) -> None:
     """가이드: 무엇을 왜 했는지 주인에게 보고한다. 실제로 한 행동이 있을 때만, 실패해도 운영 결과는 그대로."""
-    rep = run_report(log.session)
+    rep = run_report(log.session, strategy=log.strategy())
     if rep is None:
         return
     try:
