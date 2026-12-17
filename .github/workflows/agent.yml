@@ -1,6 +1,7 @@
 name: 자동 운영
 
-# 시간 창(리허설 · 본대회) 밖이면 run.py 가 곧바로 끝난다 — 예약은 매시 돌아도 창 안에서만 게임을 바꾼다.
+# 실제 회사(연결 토큰 BASO_MCP_TOKEN, 본 랭킹)를 운영한다. 시간 창(리허설 · 본대회) 밖이면 run.py 가 곧바로 끝난다.
+# 평가용 토큰(AI 전용 회사) 운영은 run.py 에 남아 있지만 예약하지 않는다 — 사용자가 평가용 토큰을 쓰지 않기로 했다(2026-12-17).
 on:
   schedule:
     - cron: "17 * * * *"      # 매시 17분(정각은 GitHub 혼잡으로 밀린다)
@@ -37,12 +38,11 @@ jobs:
         run: python -m pytest -q
       - name: 운영
         env:
-          BASO_TOKEN_REHEARSAL: ${{ secrets.BASO_TOKEN_REHEARSAL }}
-          BASO_TOKEN_MAIN: ${{ secrets.BASO_TOKEN_MAIN }}
+          BASO_MCP_TOKEN: ${{ secrets.BASO_MCP_TOKEN }}
           CLAUDE_API_KEY: ${{ secrets.CLAUDE_API_KEY }}
           MINUTES: ${{ inputs.minutes || '50' }}
           DRY_RUN: ${{ inputs.dry_run && '--dry-run' || '' }}
-        run: python run.py --minutes "$MINUTES" $DRY_RUN
+        run: python run.py --real --minutes "$MINUTES" $DRY_RUN
       - name: 기록 커밋
         if: always()
         run: |
