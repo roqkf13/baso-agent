@@ -6,7 +6,7 @@ import json
 import os
 import re
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -29,6 +29,9 @@ WAIT_RETRY_SECONDS = 10      # 다음 날 대기가 실패하거나 아직 안 �
 WAIT_MAX_ERRORS = 20         # 연속 실패가 이만큼이면 이번 실행을 끝낸다(다음 예약 실행이 다시 시작)
 
 
+KST = timezone(timedelta(hours=9), "KST")   # 기록의 날짜 · 시각은 한국 시간(사용자 요청, 2026-12-17)
+
+
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -40,7 +43,7 @@ def _brief(obj: Any, n: int = 300) -> str:
 
 # ---- 기록 -----------------------------------------------------------------------
 class DecisionLog:
-    """log/auto/<UTC 날짜>.jsonl 에 한 줄씩 덧붙이고 표준출력에도 한 줄. 공개 저장소에 올라가므로 비밀값을 넣지 않는다."""
+    """log/auto/<한국 날짜>.jsonl 에 한 줄씩(시각 t 도 한국 시간, +09:00) 덧붙이고 표준출력에도 한 줄. 공개 저장소에 올라가므로 비밀값을 넣지 않는다."""
 
     def __init__(self, root: Path, clock: Callable[[], datetime] = _utcnow, scope: str | None = None,
                  tag: str | None = None):
@@ -67,7 +70,7 @@ class DecisionLog:
                 self._keep(rec)
 
     def write(self, kind: str, **fields) -> None:
-        now = self.clock()
+        now = self.clock().astimezone(KST)
         rec = {"t": now.isoformat(timespec="seconds"), "kind": kind,
                **({"scope": self.scope} if self.scope else {}), **fields}
         self.dir.mkdir(parents=True, exist_ok=True)

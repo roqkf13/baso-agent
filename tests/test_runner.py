@@ -568,3 +568,12 @@ def test_planned_kind_is_built_by_next_run_when_build_failed(tmp_path):
     tick(again, FakeDecider([("hold",)]), INVEST, log_at(tmp_path), horizon_days=2000)
     builds = [c[1] for c in again.calls if c[0] == "build"]
     assert builds == [{"x": 25, "y": 31, "type": "beauty_clinic", "size": "large"}]
+
+
+def test_log_file_date_and_time_are_kst(tmp_path):
+    # 사용자: 「시간은 한국 기준으로」 — 2026-12-17 16:00 UTC 는 한국 12-18 01:00 이다
+    log = DecisionLog(tmp_path, clock=lambda: datetime(2026, 12, 17, 16, 0, tzinfo=timezone.utc), tag="real")
+    log.write("note", text="시험")
+    f = tmp_path / "log" / "auto" / "2026-12-18-real.jsonl"
+    assert f.exists()
+    assert json.loads(f.read_text().splitlines()[0])["t"] == "2026-12-18T01:00:00+09:00"

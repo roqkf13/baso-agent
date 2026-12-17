@@ -16,7 +16,7 @@ from pathlib import Path
 from baso.llm import MODEL, make_decider
 from baso.mcp import McpClient, load_token
 from baso.playbook import DEFAULT
-from baso.runner import REAL_SECONDS_PER_GAME_DAY, DecisionLog, pick_window, run
+from baso.runner import KST, REAL_SECONDS_PER_GAME_DAY, DecisionLog, pick_window, run
 
 
 def resolve(a: argparse.Namespace, now: datetime, pb) -> dict | None:
@@ -27,7 +27,7 @@ def resolve(a: argparse.Namespace, now: datetime, pb) -> dict | None:
     if w is None:
         return None
     name, env, end = w
-    label = f"{name}(~{end:%m-%d %H:%M} UTC)"
+    label = f"{name}(~{end.astimezone(KST):%m-%d %H:%M} KST)"
     if a.real:   # 실제 회사는 창이 바뀌어도 같은 회사라 기억(scope)도 하나다
         return {"env": "BASO_MCP_TOKEN", "scope": "실회사", "tag": "real", "label": f"실회사 · {label}", "end": end}
     return {"env": env, "scope": name, "tag": None, "label": label, "end": end}
@@ -63,7 +63,7 @@ def main(argv: list[str]) -> int:
     now = datetime.now(timezone.utc)
     plan = resolve(a, now, pb)
     if plan is None:
-        print(f"운영 시간 아님({now:%Y-%m-%d %H:%M} UTC) — 아무것도 하지 않는다")
+        print(f"운영 시간 아님({now.astimezone(KST):%Y-%m-%d %H:%M} KST) — 아무것도 하지 않는다")
         return 0
     try:
         token = load_token(name=plan["env"])
