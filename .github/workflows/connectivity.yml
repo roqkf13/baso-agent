@@ -15,4 +15,4 @@ jobs:
       - name: get_status
         env:
           BASO_MCP_TOKEN: ${{ secrets.BASO_MCP_TOKEN }}
-        run: python3 -I baso_call.py get_status '{}' | head -c 400
+        run: python3 baso_call.py get_status '{}' | head -c 400
