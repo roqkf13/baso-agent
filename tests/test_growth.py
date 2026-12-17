@@ -156,3 +156,23 @@ def test_may_expand_counts_only_shop_profit():
     ok, why = may_expand(snap(buildings=[building(), clinic]), {(25, 31): 5_000, (44, 48): -39_000}, FAST,
                          horizon_days=210)
     assert ok, why
+
+
+def test_may_expand_judges_by_shops_of_the_format_it_builds():
+    conv = replace(PB, shop_kind="convenience")
+    mart = building(id=1, x=25, y=31, format="mart")
+    store = building(id=2, x=34, y=39, format="convenience")
+    net = {(25, 31): -31_501, (34, 39): 18_389}       # 실제 회사 30일(2026-12-17)
+    ok, why = may_expand(snap(buildings=[mart, store]), net, replace(conv, est_shop_net_per_month=200_000),
+                         horizon_days=210)
+    assert ok, why
+    ok, why = may_expand(snap(buildings=[mart, store]), {(25, 31): 5_000, (34, 39): -100},
+                         replace(conv, est_shop_net_per_month=200_000), horizon_days=210)
+    assert not ok and "convenience" in why
+
+
+def test_block_options_tell_survey_leads_to_build_same_day():
+    # 실제 회사 시험(2026-12-17): 「조사뿐이라 건설로 이어지지 않는다」며 관망 — 다음 단계가 선택지에 없었다
+    o = block_options(fixture("map_overview.json"), [], PB, n=1)[0]
+    assert "같은 날" in o.summary
+    assert o.data["조사 뒤"].startswith("살 만한 칸이 있으면")

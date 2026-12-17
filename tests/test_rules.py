@@ -120,3 +120,37 @@ def test_price_option_clamped_to_bounds():
 
 def test_no_price_option_without_retail_base():
     assert "price:1797" not in by_id(upkeep_options(snap(), DEFAULT))
+
+
+def overstaffed(eco):
+    """실제 회사 마트(2026-12-17): 직원 23명, 모든 품목이 수요에 막혀 처리 한도의 절반 이하만 쓴다."""
+    mart = eco["buildings"][1]
+    mart["crew"].update(target=23, actual=23, wagePerHead=2900)
+    for st in eco["reports"]["daily"]["shopStats"]["25,31"].values():
+        st.update(limitedBy="demand", demand=st["cap"] * 2 // 5, sold=st["cap"] * 2 // 5)
+
+
+def test_crew_cut_option_when_demand_far_below_capacity():
+    import math
+    s = snap(overstaffed)
+    mart = s.buildings[1]
+    dem, cap = sum(i.demand for i in mart.items), sum(i.cap for i in mart.items)
+    want = max(5, math.ceil(23 * dem / cap / 0.85))
+    o = by_id(upkeep_options(s, DEFAULT))["crew:1797"]
+    assert o.action.args == {"buildingId": 1797, "crewTarget": want} and want < 23
+    assert "23→" in o.summary and "인건비" in o.summary
+    assert o.data["월 인건비 절감 추정"] == (23 - want) * 2900
+
+
+def test_no_crew_cut_when_any_item_cap_limited():
+    def mixed(eco):
+        overstaffed(eco)
+        eco["reports"]["daily"]["shopStats"]["25,31"]["cola"].update(limitedBy="cap")
+    o = by_id(upkeep_options(snap(mixed), DEFAULT)).get("crew:1797")
+    assert o is None or o.action.args["crewTarget"] >= 23
+
+
+def test_snapshot_reads_format_and_wage():
+    s = snap(overstaffed)
+    assert s.buildings[1].format == "mart" and s.buildings[1].wage_per_head == 2900
+    assert s.buildings[0].format == ""

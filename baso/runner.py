@@ -220,6 +220,8 @@ class _Tick:
                      "인원": f"{b.crew_actual}/{b.crew_target}(최대 {b.crew_max})", "가동 초기 남은 일수": b.ramp_days_left}
                     for b in s.buildings],
             "시설 30일 순이익": {f"{x},{y}": v for (x, y), v in net.items()},
+            "지으려는 형식의 내 가게 30일 순이익": {f"{b.format} ({b.x},{b.y})": net[(b.x, b.y)] for b in s.shops()
+                                         if b.format in (self.pb.shop_kind, "") and (b.x, b.y) in net},
             "운영 수치": {"예비 현금": self.pb.cash_reserve, "가게 형식": f"{self.pb.shop_kind} {self.pb.shop_size}",
                        "가게 건설비": self.pb.shop_cost, "가게 월 순이익 추정": self.pb.est_shop_net_per_month,
                        "회수 개월": round(payback_months(self.pb), 1)},

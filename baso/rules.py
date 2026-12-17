@@ -1,6 +1,7 @@
 """유지 선택지 — 인원 · 임금 · 자동 매입. 입출력 없음."""
 from __future__ import annotations
 
+import math
 from typing import Mapping
 
 from baso.model import Action, Building, Option, Snapshot
@@ -50,6 +51,27 @@ def _price_option(b: Building, pb: Playbook, base: Mapping[str, float]) -> Optio
                   {**_evidence(b), "품목": detail})
 
 
+def _crew_cut_option(b: Building, pb: Playbook, where: str) -> Option | None:
+    """처리 한도에 막힌 품목이 없고 수요가 처리 한도보다 한참 적으면 직원을 줄인다 — 처리량은 인원에 비례.
+    실제 회사 마트(2026-12-17): 직원 23명 인건비 월 $66,700, 처리 한도의 43%만 써서 30일 −$31,501."""
+    stats = [i for i in b.items if i.cap > 0]
+    if not stats or b.crew_target <= b.crew_min or any(i.limited_by == "cap" for i in stats):
+        return None
+    dem, cap = sum(i.demand for i in stats), sum(i.cap for i in stats)
+    if dem >= cap * pb.crew_cut_below:
+        return None
+    want = max(b.crew_min, math.ceil(b.crew_target * dem / cap / pb.crew_fill_target))
+    if want >= b.crew_target:
+        return None
+    save = (b.crew_target - want) * b.wage_per_head
+    return Option(f"crew:{b.id}",
+                  f"{where} 직원 목표 {b.crew_target}→{want} — 품목 {len(stats)}개 모두 수요에 막혀 처리 한도의 "
+                  f"{dem / cap:.0%}만 씀(수요 {dem:,} · 한도 {cap:,}), 월 인건비 약 ${save:,.0f} 절감",
+                  Action("configure_building", {"buildingId": b.id, "crewTarget": want}),
+                  {**_evidence(b), "수요 합": dem, "처리 한도 합": cap, "1명 월 임금": b.wage_per_head,
+                   "월 인건비 절감 추정": save, "해고 비용": "줄이는 인원마다 한 달 임금의 일부(게임 규칙)"})
+
+
 def upkeep_options(s: Snapshot, pb: Playbook, retail_base: Mapping[str, float] | None = None) -> list[Option]:
     """retail_base(품목 → 소매 기준가)가 있으면 가격 조정 선택지도 낸다(값의 상 · 하한을 기준가로 잡으므로)."""
     out: list[Option] = []
@@ -60,6 +82,9 @@ def upkeep_options(s: Snapshot, pb: Playbook, retail_base: Mapping[str, float] |
                 out.append(_configure(
                     b, f"{where} 직원 목표 {b.crew_target}→{b.crew_max} — 어제 {b.cap_limited_items}/{b.item_count} 품목이 "
                        f"처리 한도(cap)에 막혀 손님을 놓침", "crew", crewTarget=b.crew_max))
+            cut = _crew_cut_option(b, pb, where)
+            if cut:
+                out.append(cut)
             if retail_base:
                 price = _price_option(b, pb, retail_base)
                 if price:

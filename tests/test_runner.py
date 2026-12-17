@@ -402,3 +402,17 @@ def test_entry_resolves_token_scope_and_file():
     assert entry.resolve(a(real=True), datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc), DEFAULT) is None
     p = entry.resolve(a(direct=True), datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc), DEFAULT)
     assert (p["env"], p["scope"], p["end"]) == ("BASO_MCP_TOKEN", "직접", None)
+
+
+def test_situation_shows_same_format_shop_profit(tmp_path):
+    # 실제 회사 시험(2026-12-17): 하이쿠가 「새 가게 추정은 실측이 없다」며 관망 — 내 편의점 +18,389 가 있는데도
+    client = FakeClient({
+        "get_status": status(), "get_economy": fixture("economy.json"),
+        "get_world": world(land=[(25, 31), (44, 48)], built=[(25, 31), (44, 48)]),
+        "get_facility_finance": {"facilities": [{"x": 25, "y": 31, "periodProfit": 5000},
+                                                {"x": 44, "y": 48, "periodProfit": -39000}]},
+        "get_catalog": fixture("catalog.json"), "get_map_overview": fixture("map_overview.json"),
+    })
+    decider = FakeDecider([(), ("hold",)])
+    tick(client, decider, FAST, log_at(tmp_path), horizon_days=210)
+    assert decider.seen[0][1]["지으려는 형식의 내 가게 30일 순이익"] == {"mart (25,31)": 5000}

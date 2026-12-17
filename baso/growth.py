@@ -46,11 +46,14 @@ def may_expand(s: Snapshot, net_30d: Mapping[tuple[int, int], float], pb: Playbo
     need_ap = AP_SURVEY + AP_BUY + AP_BUILD
     if s.ap_left < need_ap:
         return False, f"행동력 {s.ap_left} < {need_ap}(조사 · 매입 · 건설을 같은 날 끝내야 빈 땅 재산세가 안 붙는다)"
-    if shops:  # 가동 초기 대신 이 관문 — 새 가게가 적자면 다음 확장을 멈춘다. 의원 등 다른 시설 손익은 따로다
-        shop_xy = {(b.x, b.y) for b in shops}
+    # 가동 초기 대신 이 관문 — 지으려는 형식의 내 가게가 적자면 다음 확장을 멈춘다.
+    # 다른 형식(실제 회사의 소형 마트)과 의원의 손익은 그 시설의 문제라 따로 본다. 형식을 모르는 가게는 센다.
+    judged = [b for b in shops if b.format in (pb.shop_kind, "")]
+    if judged:
+        shop_xy = {(b.x, b.y) for b in judged}
         total = sum(v for xy, v in net_30d.items() if xy in shop_xy)
         if total < pb.min_net_30d_to_expand:
-            return False, f"기존 상점 30일 순이익 합 {total:,.0f} < {pb.min_net_30d_to_expand:,.0f}"
+            return False, f"기존 {pb.shop_kind} 30일 순이익 합 {total:,.0f} < {pb.min_net_30d_to_expand:,.0f}"
     months = payback_months(pb)
     left = horizon_days / 30
     if months > left:
@@ -76,10 +79,12 @@ def block_options(overview: dict, shops_xy: Sequence[tuple[int, int]], pb: Playb
         where = "" if near is None else f", 내 상점까지 {near}칸"
         out.append(Option(
             f"survey:{block}",
-            f"{block} 조사 — 평균 유동 낮 {data['avgDay']} · 밤 {data['avgNight']}, 빈 땅 {data['vacantLots']}칸, "
-            f"평균 땅값 지수 {data['avgLand']}, 구역 {data['zones']}{where}",
+            f"{block} 조사 — 살 만한 칸이 있으면 같은 날 사서 {pb.shop_kind}을 짓는다. 평균 유동 낮 {data['avgDay']} · "
+            f"밤 {data['avgNight']}, 빈 땅 {data['vacantLots']}칸, 평균 땅값 지수 {data['avgLand']}, 구역 {data['zones']}{where}",
             Action("survey_block", {"block": block}, AP_SURVEY, 0),
-            {"블록": block, **data, "내 상점까지": near}))
+            {"블록": block, **data, "내 상점까지": near,
+             "조사 뒤": f"살 만한 칸이 있으면 다음 결정(매입 칸)에서 고르고, 사면 같은 날 코드가 {pb.shop_kind}을 짓는다"
+                       f"(행동력 조사 {AP_SURVEY} + 매입 {AP_BUY} + 건설 {AP_BUILD}). 유지 선택지(인원 · 값)는 행동력을 안 쓴다"}))
     return out + [HOLD]
 
 

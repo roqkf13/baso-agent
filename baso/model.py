@@ -33,6 +33,8 @@ class Building:
     missed_patients: int        # 의원: 어제 놓친 환자 수
     ramp_days_left: int
     items: tuple[ItemStat, ...] = ()
+    format: str = ""            # 상점 형식(mart · convenience …), 모르면 빈칸
+    wage_per_head: float = 0.0  # 직원 1명 월 임금
 
 
 @dataclass(frozen=True)

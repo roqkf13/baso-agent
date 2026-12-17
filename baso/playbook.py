@@ -21,6 +21,8 @@ class Playbook:
     price_band: float = 0.15                  # 수요가 처리 한도의 ±15% 안이면 그대로
     price_min_mul: float = 1.0                # 기준가 아래로는 내리지 않는다(게임 안내: 이익이 큰 값은 보통 기준가보다 위)
     price_max_mul: float = 1.8
+    crew_cut_below: float = 0.7               # 처리 한도에 막힌 품목이 없고 수요 < 처리 한도 × 이 값이면 직원 줄이기 선택지
+    crew_fill_target: float = 0.85            # 줄일 때 목표: 수요가 처리 한도의 이 비율이 되는 인원(처리량은 인원에 비례)
     shop_crew_target: int | None = None       # None = 그 규모 최대
     shop_wage_level: float = 1.0
     min_shop_distance: int = 7                # 편의점 손님 반경 3 × 2 + 1 — 내 가게끼리 손님을 안 나누는 거리

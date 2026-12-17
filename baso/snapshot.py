@@ -39,6 +39,8 @@ def snapshot_from(status: dict, economy: dict | None) -> Snapshot:
                          int((shop.get(i["item"]) or {}).get("cap") or 0), int((shop.get(i["item"]) or {}).get("sold") or 0),
                          (shop.get(i["item"]) or {}).get("limitedBy") or "")
                 for i in b.get("items") or []),
+            format=b.get("format") or "",
+            wage_per_head=float((b.get("crew") or {}).get("wagePerHead") or 0),
         ))
     return Snapshot(
         season_id=status["season"]["id"],
