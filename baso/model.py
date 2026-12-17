@@ -72,10 +72,12 @@ class Usage:
     calls: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
+    asked: int = 0              # 하이쿠에게 물은 결정 수
+    failed: int = 0             # 그중 하이쿠가 실패해(오류 · 거절 · 잘못된 답) 규칙 기본값으로 간 수
 
     def __add__(self, other: "Usage") -> "Usage":
         return Usage(self.calls + other.calls, self.input_tokens + other.input_tokens,
-                     self.output_tokens + other.output_tokens)
+                     self.output_tokens + other.output_tokens, self.asked + other.asked, self.failed + other.failed)
 
 
 @dataclass(frozen=True)

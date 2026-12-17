@@ -1,6 +1,7 @@
 """실행기 — 상태를 읽고, 선택지를 만들고, 하이쿠에게 고르게 하고, 허용된 도구만 부르고, 전부 기록한다."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import time
@@ -19,6 +20,8 @@ from baso.snapshot import net_30d_from, snapshot_from
 MUTATING_TOOLS = frozenset({"create_company", "survey_block", "buy_land", "build", "configure_building"})
 PRICE_IN, PRICE_OUT = 0.10e-6, 0.50e-6   # claude-haiku-5-5, 달러 / 토큰
 REAL_SECONDS_PER_GAME_DAY = 120
+WAIT_RETRY_SECONDS = 10      # 다음 날 대기가 실패하거나 아직 안 넘어갔을 때 쉬는 시간
+WAIT_MAX_ERRORS = 20         # 연속 실패가 이만큼이면 이번 실행을 끝낸다(다음 예약 실행이 다시 시작)
 
 
 def _utcnow() -> datetime:
@@ -34,9 +37,12 @@ def _brief(obj: Any, n: int = 300) -> str:
 class DecisionLog:
     """log/auto/<UTC 날짜>.jsonl 에 한 줄씩 덧붙이고 표준출력에도 한 줄. 공개 저장소에 올라가므로 비밀값을 넣지 않는다."""
 
-    def __init__(self, root: Path, clock: Callable[[], datetime] = _utcnow):
+    def __init__(self, root: Path, clock: Callable[[], datetime] = _utcnow, scope: str | None = None):
+        """scope(리허설 · 본대회 · 직접)를 주면 모든 기록에 싣고, 「최근 결정」도 그 창 것만 읽는다 —
+        창마다 회사가 달라 다른 회사의 결정을 제 기억으로 읽지 않게(최종 검토 I2)."""
         self.dir = Path(root) / "log" / "auto"
         self.clock = clock
+        self.scope = scope
         self._decisions: list[dict] = []
         for f in sorted(self.dir.glob("*.jsonl"))[-2:]:
             for line in f.read_text(encoding="utf-8").splitlines():
@@ -44,12 +50,13 @@ class DecisionLog:
                     rec = json.loads(line)
                 except ValueError:
                     continue
-                if rec.get("kind") == "decision":
+                if rec.get("kind") == "decision" and (scope is None or rec.get("scope") == scope):
                     self._decisions.append(rec)
 
     def write(self, kind: str, **fields) -> None:
         now = self.clock()
-        rec = {"t": now.isoformat(timespec="seconds"), "kind": kind, **fields}
+        rec = {"t": now.isoformat(timespec="seconds"), "kind": kind,
+               **({"scope": self.scope} if self.scope else {}), **fields}
         self.dir.mkdir(parents=True, exist_ok=True)
         with open(self.dir / f"{now:%Y-%m-%d}.jsonl", "a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False, default=str) + "\n")
@@ -69,6 +76,13 @@ class DecisionLog:
         rest = {key: v for key, v in r.items() if key not in ("t", "kind")}
         return f"[{k}] {_brief(rest, 300)}"
 
+    def declined_recently(self, fingerprint: str, day: int, within: int) -> bool:
+        """같은 질문(지문)에 가장 최근 답이 within 게임 일 안의 「아무것도 안 함」이면 True."""
+        for r in reversed(self._decisions):
+            if r.get("fingerprint") == fingerprint and isinstance(r.get("day"), int):
+                return 0 <= day - r["day"] < within and (r.get("chosen") or []) in ([], ["hold"])
+        return False
+
     def recent(self, n: int = 8) -> list[str]:
         out = []
         for r in self._decisions[-n:]:
@@ -76,6 +90,11 @@ class DecisionLog:
             why = next(iter(reasons.values()), "")
             out.append(f"{r['t'][:16]} {r['point']}: {', '.join(r.get('chosen') or []) or '없음'} — {why[:100]} ({r.get('source', '')})")
         return out
+
+
+def _fingerprint(point: str, options: list[Option]) -> str:
+    raw = json.dumps([point, [[o.id, o.summary] for o in options]], ensure_ascii=False)
+    return hashlib.sha1(raw.encode()).hexdigest()[:12]
 
 
 # ---- 시간 창 ---------------------------------------------------------------------
@@ -118,6 +137,7 @@ class _Tick:
         self.horizon_days, self.dry_run, self.memo = horizon_days, dry_run, memo
         self.usage = Usage()
         self.acted = 0
+        self.idle: list[tuple[int, int]] = []   # 사 놓고 못 지은 내 땅
 
     def do(self, action: Action) -> Any | None:
         res = execute(self.client, action, dry_run=self.dry_run, log=self.log)
@@ -126,10 +146,16 @@ class _Tick:
         return res
 
     def choose(self, point: str, situation: dict, options: list[Option], pick: str) -> Decision:
+        day, fp = situation.get("오늘(게임 일)"), _fingerprint(point, options)
+        if self.decider is not None and isinstance(day, int) and self.log.declined_recently(fp, day, self.pb.ask_again_days):
+            self.log.write("note", text=f"{point}: 같은 선택지를 {self.pb.ask_again_days}일 안에 이미 거절했다 — 다시 묻지 않는다")
+            return Decision(point, ("hold",) if pick == "one" else (), {}, {}, "", "rule: 최근에 거절한 같은 질문", Usage())
         d = decide(self.decider, point, situation, options, pick)
-        self.usage = self.usage + d.usage
+        asked = 1 if self.decider is not None else 0
+        failed = 1 if asked and d.source.startswith("rule:") else 0
+        self.usage = self.usage + d.usage + Usage(asked=asked, failed=failed)
         data = {k: v for k, v in situation.items() if k != "최근 결정"}
-        self.log.write("decision", point=point, data=data,
+        self.log.write("decision", point=point, day=day, fingerprint=fp, data=data,
                        options=[{"id": o.id, "summary": o.summary} for o in options],
                        chosen=list(d.chosen), reasons=d.reasons, rejected=d.rejected,
                        observation=d.observation, source=d.source,
@@ -146,13 +172,16 @@ class _Tick:
         mine = s.company_id
         owned = {(l["x"], l["y"]) for l in world.get("land") or [] if l.get("companyId") == mine}
         built = {(b["x"], b["y"]) for b in world.get("buildings") or [] if b.get("companyId") == mine}
-        built_any = False
+        built_any, self.idle = False, []
         for x, y in sorted(owned - built):
             if s.ap_left < AP_BUILD or s.cash - self.pb.shop_cost < self.pb.cash_reserve:
                 self.log.write("note", text=f"({x},{y}) 빈 내 땅 — 행동력 {s.ap_left} · 현금 {s.cash:,.0f} 이라 이번엔 못 짓는다")
+                self.idle.append((x, y))
                 continue
             res = self.do(Action("build", {"x": x, "y": y, "type": "shop", "kind": self.pb.shop_kind,
                                            "size": self.pb.shop_size}, AP_BUILD, self.pb.shop_cost))
+            if res is None:
+                self.idle.append((x, y))
             built_any = built_any or res is not None
         if built_any:
             status = self.client.call("get_status")
@@ -210,7 +239,11 @@ def tick(client, decider: Decider | None, pb: Playbook, log: DecisionLog, *, hor
         status = None   # 새 회사 — 다시 읽는다
     status, s = t.settle(status)
     horizon = horizon_days if horizon_days is not None else int(status["season"].get("fullDaysLeft") or 0)
-    net = net_30d_from(client.call("get_facility_finance", {"period": "30d"}))
+    try:
+        net, finance_ok = net_30d_from(client.call("get_facility_finance", {"period": "30d"})), True
+    except (ServerUnavailable, ToolError) as e:   # 시설이 없는 새 회사에서 오류일 수 있다 — 틱을 멈추지 않는다
+        log.write("note", text=f"재무를 못 읽었다 — {e}")
+        net, finance_ok = {}, False
     # 5. 유지 — 하이쿠가 여럿 고른다
     upkeep = upkeep_options(s, pb, t.retail_base(s))
     if upkeep:
@@ -219,7 +252,10 @@ def tick(client, decider: Decider | None, pb: Playbook, log: DecisionLog, *, hor
             if o.id in d.chosen:
                 t.do(o.action)
     # 6. 확장 — 코드가 허가하면 블록 → 칸을 하이쿠가 하나씩 고른다
-    ok, why = may_expand(s, net, pb, horizon)
+    if not finance_ok and s.buildings:
+        ok, why = False, "재무를 못 읽어 기존 시설 순이익을 모른다 — 이번엔 확장 판단을 미룬다"
+    else:
+        ok, why = may_expand(s, net, pb, horizon, idle_lots=len(t.idle))
     log.write("check", what="확장 허가", ok=ok, why=why)
     if ok:
         _expand(t, status, s, net, horizon)
@@ -248,6 +284,10 @@ def _expand(t: _Tick, status: dict, s: Snapshot, net: dict, horizon: int) -> Non
         return
     block = pick.action.args["block"]
     cells = cell_options(survey, shops_xy, t.pb)
+    if len(cells) == 1:  # HOLD 만 — 물을 것이 없다
+        t.log.write("note", text=f"{block} 블록에 살 만한 칸이 없다(값 · 거리) — 다음엔 건너뛴다")
+        t.memo["skip"].add(block)
+        return
     situation = {**t.situation(status, s, net, horizon), "조사한 블록": block,
                  "블록 주민": (survey.get("demographics") or {}).get("residents"),
                  "잘 팔리는 품목군": survey.get("topGroups")}
@@ -264,7 +304,7 @@ def _expand(t: _Tick, status: dict, s: Snapshot, net: dict, horizon: int) -> Non
 # ---- 반복 ------------------------------------------------------------------------
 def run(client, decider: Decider | None, pb: Playbook, log: DecisionLog, *, until: float, dry_run: bool = False,
         once: bool = False, clock: Callable[[], float] = time.monotonic,
-        horizon_fn: Callable[[], int | None] = lambda: None) -> int:
+        horizon_fn: Callable[[], int | None] = lambda: None, sleep: Callable[[float], None] = time.sleep) -> int:
     total, ticks, code = Usage(), 0, 0
     memo: dict = {}
     try:
@@ -282,32 +322,57 @@ def run(client, decider: Decider | None, pb: Playbook, log: DecisionLog, *, unti
             if once or clock() >= until:
                 break
             try:
-                if not _wait_next_day(client, until, clock, log):
+                if not _wait_next_day(client, until, clock, log, sleep):
                     break
             except AuthError as e:
                 log.write("error", where="wait_for_next_day", error=str(e))
                 code = 2
                 break
+            except _WaitGaveUp as e:
+                log.write("error", where="wait_for_next_day", error=str(e))
+                code = 1
+                break
     finally:
+        if total.failed:  # 조용히 규칙으로만 돌지 않게 — 작업 화면에 경고, 전부 실패면 실패 코드(메일)
+            print(f"::warning::하이쿠 결정 {total.asked}번 중 {total.failed}번 실패 — 그만큼 규칙 기본값으로 운영", flush=True)
+            if total.failed == total.asked and code == 0:
+                code = 1
         cost = total.input_tokens * PRICE_IN + total.output_tokens * PRICE_OUT
-        log.write("end", ticks=ticks, llm_calls=total.calls, input_tokens=total.input_tokens,
-                  output_tokens=total.output_tokens, cost_usd=cost, exit_code=code)
+        log.write("end", ticks=ticks, llm_calls=total.calls, llm_asked=total.asked, llm_failed=total.failed,
+                  input_tokens=total.input_tokens, output_tokens=total.output_tokens, cost_usd=cost, exit_code=code)
         _step_summary(ticks, total, cost, code)
     return code
 
 
-def _wait_next_day(client, until: float, clock: Callable[[], float], log: DecisionLog) -> bool:
+class _WaitGaveUp(Exception):
+    pass
+
+
+def _wait_next_day(client, until: float, clock: Callable[[], float], log: DecisionLog,
+                   sleep: Callable[[float], None] = time.sleep) -> bool:
+    """다음 날로 넘어가면 True, 시간이 다 되면 False. 실패하거나 아직이면 쉬었다가 다시 —
+    쉬지 않으면 즉시 실패하는 도구를 초당 수천 번 두드리며 기록을 쏟는다(최종 검토 C1)."""
+    errors, last = 0, None
     while True:
         try:
             r = client.call("wait_for_next_day")
             if isinstance(r, dict) and r.get("advanced"):
                 return True
+            errors = 0
         except AuthError:
             raise
         except Exception as e:
-            log.write("error", where="wait_for_next_day", error=f"{type(e).__name__}: {str(e)[:200]}")
-        if clock() >= until:
+            errors += 1
+            text = f"{type(e).__name__}: {str(e)[:200]}"
+            if text != last:   # 같은 오류는 한 번만 적는다
+                log.write("error", where="wait_for_next_day", error=text)
+                last = text
+            if errors >= WAIT_MAX_ERRORS:
+                raise _WaitGaveUp(f"다음 날 대기가 연속 {errors}번 실패 — 이번 실행을 끝낸다(다음 예약 실행이 다시 시작)")
+        left = until - clock()
+        if left <= 0:
             return False
+        sleep(min(WAIT_RETRY_SECONDS, left))
 
 
 def _step_summary(ticks: int, total: Usage, cost: float, code: int) -> None:

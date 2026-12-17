@@ -25,6 +25,7 @@ class Playbook:
     shop_wage_level: float = 1.0
     min_shop_distance: int = 7                # 편의점 손님 반경 3 × 2 + 1 — 내 가게끼리 손님을 안 나누는 거리
     max_shops: int = 12
+    ask_again_days: int = 5                   # 하이쿠가 거절한 같은 질문은 이 게임 일수 동안 다시 묻지 않는다(토큰)
     min_net_30d_to_expand: float = 0.0
     shop_cap_limited_ratio: float = 0.5       # 품목의 절반 이상이 처리 한도에 막히면 인원을 최대로
     clinic_wage_while_hiring: float = 1.3     # 실측: 1.1 은 약 5일에 1명, 1.3 은 약 10일에 3명

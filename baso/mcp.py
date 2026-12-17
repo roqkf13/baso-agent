@@ -77,7 +77,7 @@ def _urllib_post(url: str, body: bytes, headers: dict, timeout: float) -> tuple[
 class McpClient:
     def __init__(self, token: str, *, url: str = URL, post: Post | None = None,
                  sleep: Callable[[float], None] = time.sleep, retry_delays: Sequence[float] = (5, 15, 45),
-                 timeout: float = 60):
+                 timeout: float = 90):   # wait_for_next_day 가 서버에서 최대 약 59초 붙잡는다(실측)
         self._token = token
         self._url = url
         self._post = post or _urllib_post

@@ -130,3 +130,8 @@ def test_default_playbook_is_convenience_from_experiments():
     assert DEFAULT.shop_kind == "convenience" and DEFAULT.shop_cost == 300_000
     assert DEFAULT.min_shop_distance == 7 and len(DEFAULT.shop_items) <= 4
     assert payback_months(DEFAULT) <= 4
+
+
+def test_may_expand_false_while_bought_land_unbuilt():
+    ok, why = may_expand(snap(), {}, FAST, horizon_days=210, idle_lots=1)
+    assert not ok and "못 지은" in why

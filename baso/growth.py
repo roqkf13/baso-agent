@@ -34,7 +34,9 @@ def payback_months(pb: Playbook) -> float:
 
 
 def may_expand(s: Snapshot, net_30d: Mapping[tuple[int, int], float], pb: Playbook,
-               horizon_days: int) -> tuple[bool, str]:
+               horizon_days: int, idle_lots: int = 0) -> tuple[bool, str]:
+    if idle_lots:  # 건물만 세면 건설이 계속 거절될 때 땅을 날마다 또 산다(최종 검토 I1)
+        return False, f"사 놓고 못 지은 내 땅 {idle_lots}칸 — 먼저 짓는다"
     shops = s.shops()
     if len(shops) >= pb.max_shops:
         return False, f"상점 수 {len(shops)} ≥ 상한 {pb.max_shops}"

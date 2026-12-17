@@ -28,6 +28,7 @@ def main(argv: list[str]) -> int:
     now = datetime.now(timezone.utc)
     if a.direct:
         token, window, until = load_token(), "직접(연결 토큰)", time.monotonic() + a.minutes * 60
+        scope = "직접"
         horizon_fn = lambda: None   # 시즌 남은 일수(status.season.fullDaysLeft)
     else:
         w = pick_window(now, pb)
@@ -40,7 +41,7 @@ def main(argv: list[str]) -> int:
         except SystemExit:
             print(f"토큰 없음({env}) — 아무것도 하지 않는다")
             return 0
-        window = f"{name}(~{end:%m-%d %H:%M} UTC)"
+        window, scope = f"{name}(~{end:%m-%d %H:%M} UTC)", name
         until = time.monotonic() + min(a.minutes * 60, (end - now).total_seconds())
         horizon_fn = lambda: max(0, int((end - datetime.now(timezone.utc)).total_seconds() // REAL_SECONDS_PER_GAME_DAY))
     try:
@@ -48,7 +49,7 @@ def main(argv: list[str]) -> int:
     except SystemExit:
         key = ""
     decider = make_decider({"CLAUDE_API_KEY": key})
-    log = DecisionLog(Path(__file__).resolve().parent)
+    log = DecisionLog(Path(__file__).resolve().parent, scope=scope)   # 창마다 회사가 다르다 — 기억을 섞지 않는다
     log.write("start", window=window, dry_run=a.dry_run, once=a.once, minutes=a.minutes,
               decider=MODEL if decider else "규칙(하이쿠 키 없음)", shop=f"{pb.shop_kind} {pb.shop_size}")
     return run(McpClient(token), decider, pb, log, until=until, dry_run=a.dry_run, once=a.once, horizon_fn=horizon_fn)

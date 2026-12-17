@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from baso.mcp import AuthError, ResultUnknown
+from baso.mcp import AuthError, McpClient, ResultUnknown, ServerUnavailable, ToolError
 from baso.model import Action
 from baso.playbook import DEFAULT
 from baso.runner import MUTATING_TOOLS, DecisionLog, execute, pick_window, run, tick
@@ -190,7 +190,7 @@ def test_run_stops_at_window_end(tmp_path, monkeypatch):
         "get_facility_finance": {"facilities": []}, "wait_for_next_day": [{"advanced": False}, {"advanced": True}],
     })
     clock = itertools.count(0, 100).__next__
-    assert run(client, None, FAST, log_at(tmp_path), until=350, clock=clock) == 0
+    assert run(client, None, FAST, log_at(tmp_path), until=350, clock=clock, sleep=lambda s: None) == 0
     end = records(tmp_path)[-1]
     assert end["kind"] == "end" and end["ticks"] >= 1 and end["ticks"] < 10
     assert [c[0] for c in client.calls].count("get_status") == end["ticks"]
@@ -246,3 +246,130 @@ def test_no_price_option_when_catalog_unavailable(tmp_path):
     decider = FakeDecider([()])
     tick(client, decider, FAST, log_at(tmp_path), horizon_days=210)
     assert "price:1797" not in [o.id for o in decider.seen[0][2]]
+
+
+
+# ---- 최종 검토에서 고친 것 ------------------------------------------------------------------
+def fake_time():
+    """잠잔 만큼만 흐르는 시계."""
+    t, slept = [0.0], []
+
+    def sleep(sec):
+        slept.append(sec)
+        t[0] += sec
+    return (lambda: t[0]), sleep, slept
+
+
+def idle_client(**over):
+    base = {"get_status": status(cash=1_000_000), "get_economy": economy(), "get_world": world(),
+            "get_facility_finance": {"facilities": []}}
+    base.update(over)
+    return FakeClient(base)
+
+
+def test_wait_errors_sleep_and_give_up(tmp_path):
+    clock, sleep, slept = fake_time()
+    client = idle_client(wait_for_next_day=ToolError("wait_for_next_day", "잠시 뒤 다시"))
+    code = run(client, None, FAST, log_at(tmp_path), until=100_000, clock=clock, sleep=sleep)
+    waits = [c[0] for c in client.calls].count("wait_for_next_day")
+    assert code == 1 and 1 < waits <= 20 and len(slept) >= waits - 1 and min(slept) > 0
+    errors = [r for r in records(tmp_path) if r["kind"] == "error" and r.get("where") == "wait_for_next_day"]
+    assert 1 <= len(errors) <= 2          # 같은 오류는 한 번만 + 포기 한 줄
+
+
+def test_wait_not_advanced_sleeps_between_calls(tmp_path):
+    clock, sleep, slept = fake_time()
+    client = idle_client(wait_for_next_day={"advanced": False})
+    assert run(client, None, FAST, log_at(tmp_path), until=60, clock=clock, sleep=sleep) == 0
+    assert [c[0] for c in client.calls].count("wait_for_next_day") <= 7 and slept
+
+
+def test_default_timeout_outlasts_server_wait():
+    # 실측(2026-12-17): wait_for_next_day 가 서버에서 44 · 59초 붙잡았다 — 60초면 시간 초과 → 재시도가 돈다
+    assert McpClient("t")._timeout >= 90
+
+
+def test_unbuilt_land_blocks_next_purchase(tmp_path):
+    client = opening_client(build=ToolError("build", "이 칸에는 지을 수 없다"), get_economy=economy())
+    memo = {}
+    tick(client, FakeDecider([("survey:D3",), ("buy:25,31",)]), FAST, log_at(tmp_path), horizon_days=210, memo=memo)
+    tick(client, FakeDecider([("survey:C5",), ("buy:27,33",)]), FAST, log_at(tmp_path), horizon_days=210, memo=memo)
+    assert mutating(client).count("buy_land") == 1
+    check = [r for r in records(tmp_path) if r["kind"] == "check"][-1]
+    assert not check["ok"] and "못 지은" in check["why"]
+
+
+def test_recent_ignores_other_window(tmp_path):
+    clock = lambda: datetime(2026, 12, 18, 8, 50, tzinfo=timezone.utc)
+    rehearsal = DecisionLog(tmp_path, clock=clock, scope="리허설")
+    tick(opening_client(), FakeDecider([("survey:D3",), ("buy:25,31",)]), FAST, rehearsal, horizon_days=210)
+    assert DecisionLog(tmp_path, clock=clock, scope="본대회").recent() == []
+    assert len(DecisionLog(tmp_path, clock=clock, scope="리허설").recent()) == 2
+    assert all(r.get("scope") == "리허설" for r in records(tmp_path))
+
+
+class Broken:
+    def choose(self, point, situation, options, pick):
+        raise RuntimeError("HTTP 401 invalid x-api-key")
+
+
+def test_run_flags_when_every_haiku_decision_failed(tmp_path, capsys):
+    code = run(opening_client(), Broken(), FAST, log_at(tmp_path), until=1e9, once=True,
+               clock=itertools.count().__next__)
+    end = records(tmp_path)[-1]
+    assert (end["llm_asked"], end["llm_failed"], code) == (2, 2, 1)
+    assert "::warning::" in capsys.readouterr().out
+
+
+def test_run_without_haiku_failures_stays_quiet(tmp_path, capsys):
+    code = run(opening_client(), FakeDecider([("survey:D3",), ("buy:25,31",)]), FAST, log_at(tmp_path), until=1e9,
+               once=True, clock=itertools.count().__next__)
+    end = records(tmp_path)[-1]
+    assert (end["llm_asked"], end["llm_failed"], code) == (2, 0, 0)
+    assert "::warning::" not in capsys.readouterr().out
+
+
+def test_anthropic_version_pinned():
+    from pathlib import Path
+    reqs = (Path(__file__).resolve().parents[1] / "requirements.txt").read_text()
+    assert "anthropic==" in reqs     # 출력 형식(output_config)을 시험한 판으로 고정
+
+
+def test_no_cell_decision_when_only_hold(tmp_path):
+    memo = {}
+    decider = FakeDecider([("survey:D3",)])
+    tick(opening_client(survey_block={"block": "D3", "cells": []}), decider, FAST, log_at(tmp_path),
+         horizon_days=210, memo=memo)
+    assert [p for p, _, _ in decider.seen] == ["확장 블록"] and "D3" in memo["skip"]
+
+
+def test_same_declined_question_not_asked_again_soon(tmp_path):
+    tick(opening_client(), FakeDecider([("hold",)]), FAST, log_at(tmp_path), horizon_days=210)
+    again = FakeDecider([("hold",)])
+    tick(opening_client(), again, FAST, log_at(tmp_path), horizon_days=210)   # 새 실행 — 기록에서 읽는다
+    assert again.seen == []
+    assert any(r["kind"] == "note" and "다시 묻지 않는다" in r["text"] for r in records(tmp_path))
+    later = status()
+    later["gameDate"]["dayIndex"] += FAST.ask_again_days
+    third = FakeDecider([("hold",)])
+    tick(opening_client(get_status=later), third, FAST, log_at(tmp_path), horizon_days=210)
+    assert [p for p, _, _ in third.seen] == ["확장 블록"]
+
+
+def test_finance_error_does_not_stop_new_company(tmp_path):
+    client = opening_client(get_facility_finance=ToolError("get_facility_finance", "시설이 없다"))
+    tick(client, FakeDecider([("survey:D3",), ("buy:25,31",)]), FAST, log_at(tmp_path), horizon_days=210)
+    assert "buy_land" in mutating(client)
+
+
+def test_finance_error_with_shops_defers_expansion(tmp_path):
+    client = FakeClient({
+        "get_status": status(), "get_economy": fixture("economy.json"),
+        "get_world": world(land=[(25, 31), (44, 48)], built=[(25, 31), (44, 48)]),
+        "get_facility_finance": ServerUnavailable("get_facility_finance: HTTP 502 — 4번 시도"),
+        "get_catalog": fixture("catalog.json"), "get_map_overview": fixture("map_overview.json"),
+    })
+    tick(client, FakeDecider([()]), FAST, log_at(tmp_path), horizon_days=210)
+    check = [r for r in records(tmp_path) if r["kind"] == "check"][-1]
+    assert not check["ok"] and "재무" in check["why"]
+    assert "survey_block" not in mutating(client)
