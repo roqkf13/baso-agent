@@ -47,7 +47,7 @@ class Playbook:
     min_clinic_distance: int = 10            # 내 같은 종류 의료 시설끼리 거리(한 블록)
     max_understaffed_medical: int = 1        # 같은 종류 의료 시설이 이만큼 최소 인원 미달이면 그 종류는 더 짓지 않는다
                                              # (가동 초기 약 90게임일 내내 막으면 현금이 논다 — 막을 이유는 의사를 못 구하는 것, 2026-12-17)
-    review_every_days: int = 7               # 되돌아보기(교훈 다시 쓰기) 간격(게임 일) — 실행 하나(약 14분 ≈ 7일)에 한 번쯤
+    review_every_days: int = 7               # 되돌아보기(교훈 다시 쓰기) 간격(게임 일) — 실행 두 번(약 16분)에 한 번쯤
     history_days: int = 8                    # 유지 선택지 · 되돌아보기에 날마다 보여 주는 시설별 최근 날 수
     history_span_days: int = 30              # 직원 목표를 바꾼 날 · 방향 바뀜을 세는 기간 — 오르내림 주기가 열흘 안팎(2026-12-17)
     max_lessons: int = 8                     # 하이쿠가 남기는 교훈 수 상한
