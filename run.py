@@ -7,9 +7,10 @@
 - 하이쿠 키: CLAUDE_API_KEY(환경변수 → .env). 없으면 규칙 기본값으로 고른다.
 """
 import argparse
+import os
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from baso.llm import MODEL, make_decider
@@ -30,6 +31,24 @@ def resolve(a: argparse.Namespace, now: datetime, pb) -> dict | None:
     if a.real:   # 실제 회사는 창이 바뀌어도 같은 회사라 기억(scope)도 하나다
         return {"env": "BASO_MCP_TOKEN", "scope": "실회사", "tag": "real", "label": f"실회사 · {label}", "end": end}
     return {"env": env, "scope": name, "tag": None, "label": label, "end": end}
+
+
+CHAIN_MIN_LEFT = timedelta(minutes=3)   # 창이 이보다 적게 남았으면 다음 실행을 걸지 않는다
+
+
+def should_continue(plan: dict | None, code: int, now: datetime, dry_run: bool) -> bool:
+    """워크플로가 다음 실행을 스스로 이어 걸어도 되나 — GitHub 예약(cron)은 늦거나 빠진다(2026-12-17 한 번도 안 돎).
+    시간 창 안에서, 실패 없이 끝났을 때만. 실패한 실행을 계속 잇지 않는다 — 사람이 보고 다시 건다."""
+    if not plan or plan.get("end") is None or dry_run or code != 0:
+        return False
+    return plan["end"] - now > CHAIN_MIN_LEFT
+
+
+def set_output(name: str, value: str) -> None:
+    path = os.environ.get("GITHUB_OUTPUT")
+    if path:
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(f"{name}={value}\n")
 
 
 def main(argv: list[str]) -> int:
@@ -66,7 +85,9 @@ def main(argv: list[str]) -> int:
     log = DecisionLog(Path(__file__).resolve().parent, scope=scope, tag=plan["tag"])   # 회사마다 기억 · 파일을 나눈다
     log.write("start", window=window, dry_run=a.dry_run, once=a.once, minutes=a.minutes,
               decider=MODEL if decider else "규칙(하이쿠 키 없음)", shop=f"{pb.shop_kind} {pb.shop_size}")
-    return run(McpClient(token), decider, pb, log, until=until, dry_run=a.dry_run, once=a.once, horizon_fn=horizon_fn)
+    code = run(McpClient(token), decider, pb, log, until=until, dry_run=a.dry_run, once=a.once, horizon_fn=horizon_fn)
+    set_output("continue", "true" if should_continue(plan, code, datetime.now(timezone.utc), a.dry_run) else "false")
+    return code
 
 
 if __name__ == "__main__":

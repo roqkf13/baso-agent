@@ -439,3 +439,24 @@ def test_situation_leaves_ramping_shop_out_of_measured_profit(tmp_path):
     situation = decider.seen[0][1]
     assert situation["지으려는 형식의 내 가게 30일 순이익"] == {"mart (25,31)": 5000}
     assert "가동 초기 25일 남음" in situation["가동 초기라 실적에서 뺀 가게"]["mart (30,30)"]
+
+
+def test_entry_chains_next_run_only_inside_window_after_clean_run():
+    import run as entry
+    end = datetime(2026, 12, 18, 9, 0, tzinfo=timezone.utc)
+    plan = {"end": end}
+    at = lambda h, m=0: datetime(2026, 12, 18, h, m, tzinfo=timezone.utc)
+    assert entry.should_continue(plan, 0, at(3), dry_run=False) is True
+    assert entry.should_continue(plan, 1, at(3), dry_run=False) is False          # 실패한 실행은 잇지 않는다(사람이 본다)
+    assert entry.should_continue(plan, 0, at(3), dry_run=True) is False
+    assert entry.should_continue(plan, 0, at(8, 58), dry_run=False) is False      # 창이 거의 끝났다
+    assert entry.should_continue({"end": None}, 0, at(3), dry_run=False) is False  # --direct 는 한 번만
+    assert entry.should_continue(None, 0, at(3), dry_run=False) is False           # 운영 시간 아님
+
+
+def test_entry_writes_continue_to_github_output(tmp_path, monkeypatch):
+    import run as entry
+    out = tmp_path / "out"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    entry.set_output("continue", "true")
+    assert out.read_text() == "continue=true\n"

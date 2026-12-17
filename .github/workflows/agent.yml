@@ -23,6 +23,7 @@ concurrency:
 
 permissions:
   contents: write
+  actions: write     # 다음 실행을 스스로 이어 건다(workflow_dispatch 는 GITHUB_TOKEN 으로도 새 실행이 생긴다)
 
 jobs:
   run:
@@ -38,6 +39,7 @@ jobs:
       - name: 테스트(실패하면 운영하지 않는다)
         run: python -m pytest -q
       - name: 운영
+        id: run
         env:
           BASO_MCP_TOKEN: ${{ secrets.BASO_MCP_TOKEN }}
           CLAUDE_API_KEY: ${{ secrets.CLAUDE_API_KEY }}
@@ -54,3 +56,10 @@ jobs:
           git commit -q -m "운영 기록 $(date -u '+%F %H:%M') UTC"
           for i in 1 2 3; do git pull -q --rebase && git push -q && exit 0; sleep 5; done
           exit 1
+      # GitHub 예약(cron)은 늦거나 빠진다 — 2026-12-17 에 15분 예약이 한 번도 안 돌았다. 시간 창 안에서 실패 없이
+      # 끝났으면(run.py 가 continue=true) 다음 실행을 바로 건다. concurrency 로 겹치지 않고, cron 은 예비로 남긴다.
+      - name: 다음 실행 이어 걸기
+        if: always() && steps.run.outputs.continue == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run agent.yml --ref "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY"
