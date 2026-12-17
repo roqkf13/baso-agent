@@ -1,0 +1,124 @@
+{
+ "buildings": {
+  "clinic": {
+   "name": "의원",
+   "cost": 250000,
+   "monthly": 0
+  },
+  "beauty_clinic": {
+   "name": "피부·미용 클리닉",
+   "cost": 600000,
+   "monthly": 0
+  },
+  "plastic_surgery": {
+   "name": "성형외과",
+   "cost": 2000000,
+   "monthly": 0
+  },
+  "shop": {
+   "name": "상점"
+  },
+  "studio": {
+   "name": "SW 스튜디오",
+   "cost": 18000000,
+   "monthly": 0
+  }
+ },
+ "production": {
+  "facilitySizesByType": {
+   "clinic": {
+    "small": {
+     "name": "소형 의원",
+     "output": 0.4,
+     "cost": 0.4
+    },
+    "medium": {
+     "name": "중형 의원",
+     "output": 1,
+     "cost": 1
+    },
+    "large": {
+     "name": "(없음)",
+     "output": 1,
+     "cost": 1
+    }
+   },
+   "beauty_clinic": {
+    "small": {
+     "name": "소형 피부·미용 클리닉",
+     "output": 0.2,
+     "cost": 0.15
+    },
+    "medium": {
+     "name": "중형 피부·미용 클리닉",
+     "output": 0.5,
+     "cost": 0.4
+    },
+    "large": {
+     "name": "대형 피부·미용 클리닉(체인 거점)",
+     "output": 1,
+     "cost": 1
+    }
+   },
+   "plastic_surgery": {
+    "small": {
+     "name": "소형 성형외과",
+     "output": 0.2,
+     "cost": 0.21
+    },
+    "medium": {
+     "name": "중형 성형외과",
+     "output": 0.5,
+     "cost": 0.58
+    },
+    "large": {
+     "name": "대형 성형외과",
+     "output": 1,
+     "cost": 1
+    }
+   }
+  }
+ },
+ "shopFormats": {
+  "convenience": {
+   "sizes": {
+    "small": {
+     "name": "편의점",
+     "nameEn": "Convenience store",
+     "cost": 300000,
+     "cap": 260,
+     "maxItems": 4,
+     "monthly": 13000
+    }
+   }
+  },
+  "mart": {
+   "sizes": {
+    "small": {
+     "name": "소형 마트(동네 마트)",
+     "nameEn": "Small mart (neighborhood)",
+     "cost": 4000000,
+     "cap": 6300,
+     "maxItems": 6,
+     "monthly": 112667
+    },
+    "medium": {
+     "name": "중형 마트(하나로마트급)",
+     "nameEn": "Medium mart (supermarket)",
+     "cost": 20000000,
+     "cap": 47000,
+     "maxItems": 12,
+     "monthly": 624000
+    },
+    "large": {
+     "name": "대형 마트(코스트코급 창고형 할인점)",
+     "nameEn": "Large mart (warehouse club)",
+     "cost": 40000000,
+     "cap": 110000,
+     "maxItems": 20,
+     "monthly": 1300000
+    }
+   }
+  }
+ }
+}

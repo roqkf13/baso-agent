@@ -1,0 +1,151 @@
+from dataclasses import replace
+
+import pytest
+
+from baso.invest import (fresh_measures, invest_options, measure_from, samples, scout_options, spec_cost, spec_name)
+from baso.model import Building, Snapshot, Spec
+from baso.playbook import DEFAULT
+from tests.fakes import fixture
+
+RULES = fixture("rules.json")
+BEAUTY_L = Spec("beauty_clinic", "", "large")
+BEAUTY_S = Spec("beauty_clinic", "", "small")
+PLASTIC_L = Spec("plastic_surgery", "", "large")
+CONV = Spec("shop", "convenience", "small")
+PB = replace(DEFAULT, cash_reserve=3_000_000, max_land_price=600_000, invest_max_cash_share=0.5, max_shops=12,
+             measure_min_days=20, measure_max_age_days=90)
+
+
+def shop(i, x, y, fmt="convenience", ramp=0):
+    return Building(id=i, type="shop", x=x, y=y, size="small", crew_min=2, crew_max=6, crew_target=6, crew_actual=6,
+                    wage_level=1.0, auto_buy=True, item_count=4, cap_limited_items=0, missed_patients=0,
+                    ramp_days_left=ramp, format=fmt)
+
+
+def snap(cash=17_000_000, buildings=(), day=200, ap=10):
+    return Snapshot(season_id=2, day_index=day, company_id=61, cash=cash, ap_left=ap, buildings=tuple(buildings))
+
+
+def measure(x, y, typ, size, profit, day=190, days=30, company="새벽풍차공방"):
+    return {"day": day, "x": x, "y": y, "type": typ, "size": size, "company": company, "companyId": 50,
+            "revenue": profit * 3, "profit": profit, "crew": 10, "daysWithData": days, "asOfDay": day}
+
+
+def test_spec_cost_and_name_from_rules():
+    assert spec_cost(RULES, BEAUTY_L) == 600_000
+    assert spec_cost(RULES, BEAUTY_S) == pytest.approx(90_000)
+    assert spec_cost(RULES, Spec("plastic_surgery", "", "medium")) == pytest.approx(1_160_000)
+    assert spec_cost(RULES, CONV) == 300_000 and spec_cost(RULES, Spec("shop", "mart", "small")) == 4_000_000
+    assert spec_cost(RULES, Spec("hospital", "", "large")) is None
+    assert spec_name(RULES, BEAUTY_L) == "대형 피부·미용 클리닉(체인 거점)" and spec_name(RULES, CONV) == "편의점"
+
+
+def test_spec_key_and_build_args():
+    assert BEAUTY_L.key == "beauty_clinic:large" and CONV.key == "shop:convenience:small"
+    assert BEAUTY_L.build_args(3, 4) == {"x": 3, "y": 4, "type": "beauty_clinic", "size": "large"}
+    assert CONV.build_args(3, 4) == {"x": 3, "y": 4, "type": "shop", "kind": "convenience", "size": "small"}
+
+
+def test_samples_use_own_steady_facilities_and_long_enough_surveys():
+    s = snap(buildings=[shop(1, 10, 10), shop(2, 20, 20, ramp=5), shop(3, 30, 30, fmt="mart")])
+    net = {(10, 10): 18_000, (20, 20): 400, (30, 30): 12_000}
+    own = samples(CONV, s, net, [], 20)
+    assert [x["30일 순이익"] for x in own] == [18_000]          # 가동 초기 · 다른 형식은 뺀다
+    got = samples(BEAUTY_L, s, net, [measure(14, 26, "beauty_clinic", "large", 221_390),
+                                     measure(15, 26, "beauty_clinic", "large", 99_000, days=8)], 20)
+    assert [x["30일 순이익"] for x in got] == [221_390] and got[0]["출처"] == "새벽풍차공방"
+
+
+def test_invest_options_rank_measured_by_monthly_return_then_unmeasured_and_end_with_hold():
+    s = snap(buildings=[shop(1, 10, 10), shop(2, 40, 40)])
+    net = {(10, 10): 18_000, (40, 40): 18_000}
+    ms = [measure(14, 26, "beauty_clinic", "large", 221_390), measure(20, 24, "plastic_surgery", "large", 388_863)]
+    opts, excluded = invest_options([CONV, BEAUTY_S, BEAUTY_L, PLASTIC_L], RULES, s, net, ms, PB, horizon_days=2000)
+    assert [o.id for o in opts] == ["invest:beauty_clinic:large", "invest:plastic_surgery:large",
+                                    "invest:shop:convenience:small", "invest:beauty_clinic:small", "hold"]
+    best = opts[0]
+    assert best.data["월 순이익 추정"] == 221_390 and best.data["월 수익률"] == pytest.approx(221_390 / 600_000, abs=1e-3)
+    assert best.data["가치 손실 회수 개월"] == pytest.approx(0.2 * 600_000 / 221_390, abs=0.01)
+    assert "600,000" in best.summary and "221,390" in best.summary
+    small = opts[3]
+    assert small.data["월 순이익 추정"] is None and "실측 없음" in small.summary
+    assert small.data["같은 종류 다른 규모 실측"] == {"large": {"월 순이익 중앙값": 221_390, "표본": 1}}
+    assert best.action.ap == 9 and best.action.cost == 600_000
+    assert excluded == {}
+
+
+def test_invest_options_leave_out_what_cash_or_shop_limit_cannot_take():
+    s = snap(cash=6_000_000, buildings=[shop(i, i * 10, 0) for i in range(1, 3)])
+    pb = replace(PB, max_shops=2)
+    opts, excluded = invest_options([CONV, BEAUTY_L, PLASTIC_L], RULES, s, {}, [], pb, horizon_days=2000)
+    assert [o.id for o in opts] == ["invest:beauty_clinic:large", "hold"]
+    assert "상한" in excluded["shop:convenience:small"]
+    assert "예비금" in excluded["plastic_surgery:large"]          # 2,000,000 + 600,000 > (6,000,000 − 3,000,000) × 0.5 ≥ 600,000 + 600,000
+
+
+def test_invest_options_drop_measured_spec_that_cannot_pay_back_in_time():
+    ms = [measure(20, 24, "plastic_surgery", "large", 10_000)]   # 회수 0.2 × 2,000,000 ÷ 10,000 = 40개월
+    opts, excluded = invest_options([PLASTIC_L], RULES, snap(), {}, ms, PB, horizon_days=300)
+    assert [o.id for o in opts] == ["hold"] and "회수" in excluded["plastic_surgery:large"]
+
+
+def test_invest_options_carry_market_for_medical():
+    market = {"elective": {"beauty_clinic": {"refPrice": 125, "perDoctorDaily": 15}},
+              "specialties": [{"specialty": "beauty_clinic", "demand": 1663, "playerClinics": 1203, "basicCare": 460}]}
+    opts, _ = invest_options([BEAUTY_L], RULES, snap(), {}, [], PB, horizon_days=2000, market=market)
+    m = opts[0].data["시장"]
+    assert m["어제 수요"] == 1663 and m["플레이어 시설이 받음"] == 1203 and m["도시 밖으로 감"] == 460
+    assert m["참고가"] == 125 and m["의사 1명 하루 처리"] == 15
+
+
+def test_fresh_measures_keep_latest_per_place_within_age():
+    ms = [measure(1, 1, "beauty_clinic", "large", 1, day=150), measure(1, 1, "beauty_clinic", "large", 2, day=180),
+          measure(2, 2, "beauty_clinic", "large", 3, day=150), measure(3, 3, "beauty_clinic", "large", 4, day=100)]
+    got = fresh_measures(ms, day=200, pb=PB)
+    assert [m["profit"] for m in got] == [2, 3]
+
+
+RANKING = {"ranking": [{"rank": 1, "id": 50, "name": "새벽풍차공방", "value": 55_000_000},
+                       {"rank": 2, "id": 40, "name": "햇살도토리제작소", "value": 45_000_000},
+                       {"rank": 10, "id": 61, "name": "노을해파리제작소", "value": 28_000_000}]}
+WORLD = {"buildings": [
+    {"id": 1, "x": 20, "y": 24, "type": "plastic_surgery", "companyId": 50, "size": "large", "closed": 0},
+    {"id": 2, "x": 21, "y": 24, "type": "plastic_surgery", "companyId": 50, "size": "large", "closed": 0},
+    {"id": 3, "x": 14, "y": 26, "type": "beauty_clinic", "companyId": 40, "size": "large", "closed": 0},
+    {"id": 4, "x": 9, "y": 33, "type": "shop", "companyId": 40, "size": "small", "closed": 0},
+    {"id": 5, "x": 5, "y": 5, "type": "beauty_clinic", "companyId": 61, "size": "small", "closed": 0},
+    {"id": 6, "x": 6, "y": 6, "type": "beauty_clinic", "companyId": 40, "size": "medium", "closed": 1}]}
+
+
+def test_scout_options_one_facility_per_unmeasured_kind_from_top_companies():
+    opts = scout_options(RANKING, WORLD, 61, [BEAUTY_S, BEAUTY_L, PLASTIC_L, CONV], [], 200, PB)
+    assert [o.id for o in opts] == ["scout:20,24", "scout:14,26"]          # 순위 순, 같은 종류 · 규모는 하나만
+    assert opts[0].action.tool == "survey_facility" and opts[0].action.args == {"x": 20, "y": 24}
+    assert opts[0].action.ap == 2 and "새벽풍차공방" in opts[0].summary
+
+
+def test_scout_options_skip_kinds_already_measured():
+    ms = [measure(20, 24, "plastic_surgery", "large", 388_863, day=190)]
+    opts = scout_options(RANKING, WORLD, 61, [BEAUTY_L, PLASTIC_L], ms, 200, PB)
+    assert [o.id for o in opts] == ["scout:14,26"]
+
+
+def test_measure_from_survey_result():
+    res = {"x": 20, "y": 24, "type": "plastic_surgery", "company": "새벽풍차공방", "companyId": 50, "size": "large",
+           "asOfDay": 165, "revenue": 1339897, "profit": 388863, "daysWithData": 30, "crew": 13, "note": "…"}
+    m = measure_from(res, 166)
+    assert m == {"day": 166, "x": 20, "y": 24, "type": "plastic_surgery", "size": "large", "company": "새벽풍차공방",
+                 "companyId": 50, "revenue": 1339897, "profit": 388863, "crew": 13, "daysWithData": 30, "asOfDay": 165}
+    assert measure_from("text", 1) is None and measure_from({"x": 1}, 1) is None
+
+
+def test_invest_options_wait_for_ramping_medical_of_same_kind():
+    # 의사는 모자라고 수요는 나눠 갖는다 — 새 클리닉의 실측이 나오기 전에 같은 종류를 겹쳐 짓지 않는다
+    ramping = Building(id=9, type="beauty_clinic", x=50, y=50, size="large", crew_min=3, crew_max=12, crew_target=12,
+                       crew_actual=2, wage_level=1.3, auto_buy=None, item_count=0, cap_limited_items=0,
+                       missed_patients=0, ramp_days_left=20)
+    ms = [measure(14, 26, "beauty_clinic", "large", 221_390)]
+    opts, excluded = invest_options([BEAUTY_S, BEAUTY_L, PLASTIC_L], RULES, snap(buildings=[ramping]), {}, ms, PB,
+                                    horizon_days=2000)
+    assert [o.id for o in opts] == ["invest:plastic_surgery:large", "hold"]
+    assert "가동 초기" in excluded["beauty_clinic:large"] and "가동 초기" in excluded["beauty_clinic:small"]

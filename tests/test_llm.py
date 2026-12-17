@@ -97,4 +97,12 @@ def test_system_prompt_says_land_is_value_neutral():
 
 def test_system_prompt_says_upkeep_costs_no_action_points():
     from baso.llm import SYSTEM
-    assert "행동력이 들지 않" in SYSTEM and "지으려는 형식" in SYSTEM
+    assert "행동력이 들지 않" in SYSTEM
+
+
+def test_system_prompt_explains_investment_choice():
+    # 투자처는 에이전트가 고른다 — 실측 월 수익률로 견주고, 시장이 이미 채워졌는지 · 인력 · 한 수익원 쏠림을 본다
+    from baso.llm import SYSTEM
+    for phrase in ("투자처", "월 수익률", "시장 조사", "도시 밖으로 감", "한 가지 수익원", "작은 규모"):
+        assert phrase in SYSTEM, phrase
+    assert "AI 전용" not in SYSTEM     # 실제 회사에는 주인이 있다

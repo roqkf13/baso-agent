@@ -31,6 +31,21 @@ class Playbook:
     min_net_30d_to_expand: float = 0.0
     shop_cap_limited_ratio: float = 0.5       # 품목의 절반 이상이 처리 한도에 막히면 인원을 최대로
     clinic_wage_while_hiring: float = 1.3     # 실측: 1.1 은 약 5일에 1명, 1.3 은 약 10일에 3명
+    # 투자처 — 하이쿠가 이 후보 가운데 업종 · 규모를 고른다(비우면 위의 상점 한 가지만 짓는 옛 흐름).
+    # 코드가 짓고 돌릴 수 있는 종류만 둔다: 상점(품목 · 값 설정), 비급여 의료(인원 · 임금 설정). 의원(급여)은 MCP build 가 막혀 뺐다.
+    invest_specs: tuple[tuple[str, str, str], ...] = (
+        ("shop", "convenience", "small"), ("shop", "mart", "small"),
+        ("beauty_clinic", "", "small"), ("beauty_clinic", "", "medium"), ("beauty_clinic", "", "large"),
+        ("plastic_surgery", "", "small"), ("plastic_surgery", "", "medium"), ("plastic_surgery", "", "large"),
+    )
+    invest_max_cash_share: float = 0.5       # 한 번 투자(건설비 + 땅 상한)는 예비금을 뺀 현금의 이 비율까지
+    measure_max_age_days: int = 90           # 다른 회사 시설 조사 결과를 실측으로 쓰는 기간(게임 일)
+    measure_min_days: int = 20               # 기록이 이보다 짧은 조사 결과는 실측으로 치지 않는다
+    scout_top: int = 10                      # 조사할 시설을 찾는 가치 상위 회사 수
+    scout_options_n: int = 4                 # 시장 조사 선택지 수
+    scout_max: int = 2                       # 하루에 조사하는 시설 수(행동력 2씩)
+    min_clinic_distance: int = 10            # 내 같은 종류 의료 시설끼리 거리(한 블록)
+    max_ramping_medical: int = 1             # 같은 종류 의료 시설이 이만큼 가동 초기면 그 종류는 실측이 나올 때까지 더 짓지 않는다
     windows: tuple[tuple[str, str, str, str], ...] = (   # (이름, 시작 UTC, 끝 UTC, 토큰 환경변수)
         ("리허설", "2026-12-17T00:00:00Z", "2026-12-18T09:00:00Z", "BASO_TOKEN_REHEARSAL"),
         ("본대회", "2026-12-19T01:00:00Z", "2026-12-19T08:00:00Z", "BASO_TOKEN_MAIN"),

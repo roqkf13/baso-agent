@@ -7,7 +7,8 @@ from typing import Mapping
 from baso.model import Action, Building, Option, Snapshot
 from baso.playbook import Playbook
 
-_NAME = {"shop": "가게", "clinic": "의원"}
+_NAME = {"shop": "가게", "clinic": "의원", "beauty_clinic": "피부·미용 클리닉", "plastic_surgery": "성형외과"}
+MEDICAL = frozenset({"clinic", "beauty_clinic", "plastic_surgery"})   # 현장 인원이 의사 · 전문의
 
 
 def _evidence(b) -> dict:
@@ -16,7 +17,7 @@ def _evidence(b) -> dict:
     if b.type == "shop":
         return {**base, "처리 한도에 막힌 품목": b.cap_limited_items, "품목 수": b.item_count,
                 "직원 현재": b.crew_actual, "직원 목표": b.crew_target, "직원 최대": b.crew_max, "자동 매입": b.auto_buy}
-    if b.type == "clinic":
+    if b.type in MEDICAL:
         return {**base, "어제 놓친 환자": b.missed_patients, "의사 현재": b.crew_actual, "의사 목표": b.crew_target,
                 "의사 최대": b.crew_max, "임금 수준": b.wage_level}
     return base
@@ -106,7 +107,7 @@ def upkeep_options(s: Snapshot, pb: Playbook, retail_base: Mapping[str, float] |
             if b.auto_buy is False:
                 out.append(_configure(b, f"{where} 도매 자동 매입 켜기 — 꺼져 있으면 재고가 떨어져 못 판다",
                                       "autobuy", autoBuy=True))
-        if b.type == "clinic":
+        if b.type in MEDICAL:
             if b.missed_patients > 0 and b.crew_target < b.crew_max:
                 out.append(_configure(
                     b, f"{where} 의사 목표 {b.crew_target}→{b.crew_max} — 어제 환자 {b.missed_patients}명을 처리 한도로 놓침",

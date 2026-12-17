@@ -175,3 +175,12 @@ def test_crew_raise_steps_to_what_demand_needs_not_to_max():
     assert "월 인건비" in o.summary and "놓친 매출" in o.summary
     assert o.data["월 인건비 증가 추정"] == 2 * 2900
     assert o.data["어제 놓친 매출"] == round(57 * 8.5 + 4 * 7.1 + 4 * 14.0, 2)
+
+
+def test_upkeep_wage_option_for_elective_clinic_while_hiring():
+    # 피부·미용 클리닉 · 성형외과도 현장 인원이 의사(전문의)다 — 채용 중이면 의원과 같은 임금 선택지
+    def beauty(eco):
+        eco["buildings"][0].update({"type": "beauty_clinic", "size": "large"})
+    opts = by_id(upkeep_options(snap(beauty), DEFAULT))
+    assert opts["wage:1787"].action.args == {"buildingId": 1787, "wageLevel": DEFAULT.clinic_wage_while_hiring}
+    assert "의사 현재" in opts["wage:1787"].data and "피부" in opts["wage:1787"].summary

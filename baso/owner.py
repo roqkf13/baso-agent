@@ -118,7 +118,8 @@ def run_report(records: list[dict], cash_before: float | None = None) -> dict | 
 # 공개 저장소에 올라가는 기록에는 주인 말과 답장 내용을 싣지 않는다(건수 · 번호만).
 
 REPORT_TYPES = ("status", "recommend", "plan", "improve")
-CAN_DO = "편의점 짓기(조사 · 땅 매입 · 건설) · 품목 값 · 직원 수 · 자동 매입 · 의원 임금"
+CAN_DO = ("투자처 고르기(편의점 · 소형 마트 · 피부·미용 클리닉 · 성형외과의 업종 · 규모를 실측 월 수익률로 비교, "
+          "실측이 없으면 가치 상위 회사 시설을 조사) · 짓기(블록 조사 · 땅 매입 · 건설) · 품목 값 · 직원 수 · 자동 매입 · 의료 시설 임금")
 
 REPLY_SCHEMA = {"type": "object", "properties": {"body": {"type": "string"}},
                 "required": ["body"], "additionalProperties": False}

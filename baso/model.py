@@ -70,6 +70,21 @@ HOLD = Option("hold", "관망 — 이번에는 아무것도 하지 않는다", N
 
 
 @dataclass(frozen=True)
+class Spec:
+    """지을 시설 한 가지: 종류(build 의 type) · 형식(상점의 kind, 없으면 빈칸) · 규모."""
+    type: str
+    kind: str
+    size: str
+
+    @property
+    def key(self) -> str:
+        return ":".join(p for p in (self.type, self.kind, self.size) if p)
+
+    def build_args(self, x: int, y: int) -> dict:
+        return {"x": x, "y": y, "type": self.type, **({"kind": self.kind} if self.kind else {}), "size": self.size}
+
+
+@dataclass(frozen=True)
 class Usage:
     calls: int = 0
     input_tokens: int = 0

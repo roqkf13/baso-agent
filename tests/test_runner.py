@@ -13,7 +13,8 @@ from tests.fakes import FakeClient, FakeDecider, fixture
 
 ME = 7
 FAST = replace(DEFAULT, shop_kind="mart", shop_cost=4_000_000, est_shop_net_per_month=200_000,
-               min_shop_distance=13, max_land_price=600_000, shop_price_mul=1.05)   # 회수 4개월 — 확장이 허가된다
+               min_shop_distance=13, max_land_price=600_000, shop_price_mul=1.05,
+               invest_specs=())   # 회수 4개월 — 확장이 허가된다. 투자처 후보를 비워 상점 한 가지만 짓는 흐름
 
 
 def status(cash=30_000_000, ap=10, company=True):
@@ -460,3 +461,110 @@ def test_entry_writes_continue_to_github_output(tmp_path, monkeypatch):
     monkeypatch.setenv("GITHUB_OUTPUT", str(out))
     entry.set_output("continue", "true")
     assert out.read_text() == "continue=true\n"
+
+
+# ---- 투자처: 하이쿠가 업종 · 규모를 고른다 ------------------------------------------------
+INVEST = replace(DEFAULT, invest_specs=(("beauty_clinic", "", "large"), ("shop", "convenience", "small")),
+                 max_land_price=600_000, cash_reserve=3_000_000)
+NEW_CLINIC = {"id": 901, "x": 25, "y": 31, "type": "beauty_clinic", "size": "large", "items": [],
+              "ramp": {"daysLeft": 30}, "crew": {"job": "doctor", "min": 3, "max": 12, "target": 3, "actual": 0,
+                                                  "wageLevel": 1}}
+RANKING = {"ranking": [{"rank": 1, "id": 50, "name": "새벽풍차공방", "value": 55_000_000},
+                       {"rank": 2, "id": 40, "name": "햇살도토리제작소", "value": 45_000_000}]}
+TOP_WORLD = {"companies": [{"id": 50, "name": "새벽풍차공방", "buildings": {"plastic_surgery": 3, "studio": 2}},
+                           {"id": 40, "name": "햇살도토리제작소", "buildings": {"shop": 20, "beauty_clinic": 2}}],
+             "buildings": [{"id": 3, "x": 14, "y": 26, "type": "beauty_clinic", "companyId": 40, "size": "large",
+                            "closed": 0}]}
+SURVEYED = {"x": 14, "y": 26, "type": "beauty_clinic", "company": "햇살도토리제작소", "companyId": 40, "size": "large",
+            "asOfDay": 165, "revenue": 680_993, "profit": 221_390, "daysWithData": 30, "crew": 10}
+
+
+def invest_client(mine=(world(), world(land=[(25, 31)])), **over):
+    mine = list(mine)
+
+    def get_world(args):
+        if args.get("companyIds") == [ME]:
+            return mine.pop(0) if len(mine) > 1 else mine[0]
+        return TOP_WORLD
+
+    responses = {
+        "get_status": status(), "get_economy": [economy(), economy(), economy(NEW_CLINIC)],
+        "get_world": get_world, "get_facility_finance": {"period": "30d", "facilities": []},
+        "get_map_overview": fixture("map_overview.json"), "get_catalog": fixture("catalog.json"),
+        "get_rules": fixture("rules.json"), "get_ranking": RANKING,
+        "get_medical_market": {"elective": {"beauty_clinic": {"refPrice": 125, "perDoctorDaily": 15}},
+                               "specialties": [{"specialty": "beauty_clinic", "demand": 1663, "playerClinics": 1203,
+                                                "basicCare": 460}]},
+        "get_labor_market": {"jobs": {"doctor": {"wage": 22_360, "unfilled": 78, "unemployment": 1}}},
+        "survey_facility": SURVEYED, "survey_block": SURVEY_D3, "buy_land": {"x": 25, "y": 31, "price": 250_000},
+        "build": {"id": 901}, "configure_building": {"id": 901},
+    }
+    responses.update(over)
+    return FakeClient(responses)
+
+
+def measured(tmp_path, day=None):
+    rec = {"day": day if day is not None else status()["gameDate"]["dayIndex"], "x": 14, "y": 26,
+           "type": "beauty_clinic", "size": "large", "company": "햇살도토리제작소", "companyId": 40,
+           "revenue": 680_993, "profit": 221_390, "crew": 10, "daysWithData": 30, "asOfDay": 165}
+    log_at(tmp_path).write("measure", **rec)
+
+
+def test_invest_picks_kind_then_block_and_cell_then_builds_and_staffs_clinic(tmp_path):
+    measured(tmp_path)
+    client = invest_client()
+    decider = FakeDecider([("invest:beauty_clinic:large",), ("survey:D3",), ("buy:25,31",)])
+    tick(client, decider, INVEST, log_at(tmp_path), horizon_days=2000)
+    assert [p for p, _, _ in decider.seen] == ["투자처", "확장 블록", "매입 칸"]
+    options = decider.seen[0][2]
+    assert options[0].id == "invest:beauty_clinic:large" and options[0].data["월 순이익 추정"] == 221_390
+    assert "투자 비교" in decider.seen[0][1]
+    assert mutating(client) == ["survey_block", "buy_land", "build", "configure_building"]
+    calls = {c[0]: c[1] for c in client.calls if c[0] in MUTATING_TOOLS}
+    assert calls["build"] == {"x": 25, "y": 31, "type": "beauty_clinic", "size": "large"}
+    assert calls["configure_building"] == {"buildingId": 901, "crewTarget": 12, "wageLevel": INVEST.clinic_wage_while_hiring}
+    plan = [r for r in records(tmp_path) if r["kind"] == "plan"]
+    assert plan and plan[0]["spec"] == "beauty_clinic:large" and (plan[0]["x"], plan[0]["y"]) == (25, 31)
+
+
+def test_invest_hold_spends_nothing(tmp_path):
+    measured(tmp_path)
+    client = invest_client()
+    decider = FakeDecider([("hold",)])
+    tick(client, decider, INVEST, log_at(tmp_path), horizon_days=2000)
+    assert mutating(client) == [] and [p for p, _, _ in decider.seen] == ["투자처"]
+
+
+def test_invest_needs_haiku_judgement(tmp_path):
+    measured(tmp_path)
+    client = invest_client()
+    tick(client, None, INVEST, log_at(tmp_path), horizon_days=2000)
+    assert mutating(client) == []
+    assert any(r["kind"] == "note" and "투자처" in r["text"] for r in records(tmp_path))
+
+
+def test_scout_surveys_chosen_facility_and_records_measure(tmp_path):
+    client = invest_client()
+    decider = FakeDecider([("scout:14,26",)])
+    tick(client, decider, INVEST, log_at(tmp_path), horizon_days=2000)
+    assert [p for p, _, _ in decider.seen] == ["시장 조사"]          # 행동력 10 − 2 = 8 < 9 — 그날 투자는 없다
+    assert ("survey_facility", {"x": 14, "y": 26}, True) in client.calls
+    m = [r for r in records(tmp_path) if r["kind"] == "measure"]
+    assert m and m[0]["profit"] == 221_390 and m[0]["type"] == "beauty_clinic"
+    check = [r for r in records(tmp_path) if r["kind"] == "check"][-1]
+    assert not check["ok"] and "행동력" in check["why"]
+    # 다음 실행은 기록에서 실측을 읽어 조사 없이 투자처를 묻는다
+    later = FakeDecider([("hold",)])
+    tick(invest_client(), later, INVEST, log_at(tmp_path), horizon_days=2000)
+    assert [p for p, _, _ in later.seen] == ["투자처"]
+
+
+def test_planned_kind_is_built_by_next_run_when_build_failed(tmp_path):
+    measured(tmp_path)
+    client = invest_client(build=ToolError("build", "잠시 뒤 다시"), get_economy=economy())
+    tick(client, FakeDecider([("invest:beauty_clinic:large",), ("survey:D3",), ("buy:25,31",)]), INVEST,
+         log_at(tmp_path), horizon_days=2000)
+    again = invest_client(mine=(world(land=[(25, 31)]),), get_economy=[economy(), economy(NEW_CLINIC)])
+    tick(again, FakeDecider([("hold",)]), INVEST, log_at(tmp_path), horizon_days=2000)
+    builds = [c[1] for c in again.calls if c[0] == "build"]
+    assert builds == [{"x": 25, "y": 31, "type": "beauty_clinic", "size": "large"}]
