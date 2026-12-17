@@ -1,6 +1,6 @@
 name: 자동 운영
 
-# 실제 회사(연결 토큰 BASO_MCP_TOKEN, 본 랭킹)를 운영한다. 시간 창(리허설 · 본대회) 밖이면 run.py 가 곧바로 끝난다.
+# 실제 회사(연결 토큰 BASO_MCP_TOKEN, 본 랭킹)를 시즌 끝(12-21 09:00 KST)까지 운영한다 — 사람 없이도 이어진다.
 # 평가용 토큰(AI 전용 회사) 운영은 run.py 에 남아 있지만 예약하지 않는다 — 사용자가 평가용 토큰을 쓰지 않기로 했다(2026-12-17).
 on:
   schedule:
@@ -58,10 +58,24 @@ jobs:
           git commit -q -m "운영 기록 $(TZ=Asia/Seoul date '+%F %H:%M') KST"
           for i in 1 2 3; do git pull -q --rebase && git push -q && exit 0; sleep 5; done
           exit 1
-      # GitHub 예약(cron)은 늦거나 빠진다 — 2026-12-17 에 15분 예약이 한 번도 안 돌았다. 시간 창 안에서 실패 없이
-      # 끝났으면(run.py 가 continue=true) 다음 실행을 바로 건다. concurrency 로 겹치지 않고, cron 은 예비로 남긴다.
+      # GitHub 예약(cron)은 늦거나 빠진다 — 2026-12-17 에 15분 예약이 한 번도 안 돌았다. 그래서 실행이 다음 실행을 스스로 건다.
+      # 사람 없이 시즌 끝까지 돈다: 실패한 실행도 쉬었다(backoff) 잇는다. 멈추는 것은 run.py 가 continue=false 를 낼 때
+      # (토큰 무효 · 시즌 끝 · 시험 모드)와 사람이 실행을 취소했을 때뿐이다. 실행 단계가 출력을 못 남겼으면(설치 · 테스트 실패,
+      # 시간 초과) 시즌 안인지만 보고 5분 쉬었다 다시 건다. SEASON_END 는 baso/playbook.py 의 real_until 과 같아야 한다(테스트가 본다).
       - name: 다음 실행 이어 걸기
-        if: always() && steps.run.outputs.continue == 'true'
+        if: always() && !cancelled()
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run agent.yml --ref "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY"
+          CONT: ${{ steps.run.outputs.continue }}
+          BACKOFF: ${{ steps.run.outputs.backoff }}
+          DRY: ${{ inputs.dry_run && 'yes' || '' }}
+          SEASON_END: "2026-12-21T00:00:00Z"
+        run: |
+          if [ -n "$DRY" ]; then echo "시험 모드 — 잇지 않는다"; exit 0; fi
+          if [ "$CONT" = "false" ]; then echo "run.py 가 멈추라고 했다(토큰 무효 · 시즌 끝)"; exit 0; fi
+          if [ -z "$CONT" ]; then
+            [ "$(date -u +%s)" -lt "$(date -u -d "$SEASON_END" +%s)" ] || { echo "시즌 끝 — 잇지 않는다"; exit 0; }
+            echo "::warning::실행 단계가 끝까지 못 갔다 — 5분 쉬었다 다시 건다"; BACKOFF=300
+          fi
+          sleep "${BACKOFF:-0}"
+          gh workflow run agent.yml --ref "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY"

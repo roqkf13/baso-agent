@@ -68,6 +68,7 @@ class Playbook:
     loan_step: float = 5_000_000             # 한 번에 빌리는 상한
     min_loan: float = 500_000                # 이보다 적게는 빌리지 않는다
     loan_min_roi: float = 0.03               # 빚을 내 지을 후보의 실측 월 수익률 하한(담보 금리 연 7% 대 — 월 0.6%)
+    real_until: str = "2026-12-21T00:00:00Z"   # 실제 회사는 시간 창이 아니라 시즌 끝(12-21 09:00 KST)까지 — 사람 없이도 운영이 이어진다
     windows: tuple[tuple[str, str, str, str], ...] = (   # (이름, 시작 UTC, 끝 UTC, 토큰 환경변수)
         ("리허설", "2026-12-17T00:00:00Z", "2026-12-18T09:00:00Z", "BASO_TOKEN_REHEARSAL"),
         ("본대회", "2026-12-19T01:00:00Z", "2026-12-19T08:00:00Z", "BASO_TOKEN_MAIN"),

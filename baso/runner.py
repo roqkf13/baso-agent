@@ -360,6 +360,26 @@ class _Tick:
         }
 
 
+def _guard(t: _Tick, where: str, fn, *args) -> None:
+    """한 기능을 돌리고 뜻밖의 오류는 기록만 하고 넘어간다. 토큰 무효(AuthError)는 실행을 멈춰야 하니 그대로 올린다."""
+    try:
+        fn(*args)
+    except AuthError:
+        raise
+    except Exception as e:
+        t.log.write("error", where=where, error=f"{type(e).__name__}: {e}"[:300])
+
+
+def _upkeep(t: _Tick, status: dict, s: Snapshot, net: dict, horizon: int) -> None:
+    upkeep = with_history(upkeep_options(s, t.pb, t.retail_base(s)), t.log.facilities(), t.log.decisions(),
+                          t.pb.history_days, t.pb.history_span_days)
+    if upkeep:
+        d = t.choose("유지", t.situation(status, s, net, horizon), upkeep, "any")
+        for o in upkeep:
+            if o.id in d.chosen:
+                t.do(o.action)
+
+
 def tick(client, decider: Decider | None, pb: Playbook, log: DecisionLog, *, horizon_days: int | None,
          dry_run: bool = False, memo: dict | None = None) -> Usage:
     t = _Tick(client, decider, pb, log, horizon_days, dry_run, memo if memo is not None else {})
@@ -389,22 +409,17 @@ def tick(client, decider: Decider | None, pb: Playbook, log: DecisionLog, *, hor
         log.write("strategy", day=s.day_index, author="설계자(Claude Code)", strategy=SEED)
         for m in SEED_MEASURES:
             log.write("measure", day=m["asOfDay"], **m, note="설계자가 처음 전략을 세우며 survey_facility 로 조사")
-    _review(t, s, finance)
-    _strategy_review(t, s, finance, net, horizon)
+    # 기능마다 따로 지킨다 — 사람 없이 도니, 한 기능의 뜻밖의 오류가 그날의 다른 일(유지 · 확장)을 막지 않게
+    _guard(t, "되돌아보기", _review, t, s, finance)
+    _guard(t, "전략 점검", _strategy_review, t, s, finance, net, horizon)
     # 5. 유지 — 하이쿠가 여럿 고른다. 선택지마다 그 시설의 최근 조정과 실적을 붙인다
-    upkeep = with_history(upkeep_options(s, pb, t.retail_base(s)), log.facilities(), log.decisions(), pb.history_days,
-                          pb.history_span_days)
-    if upkeep:
-        d = t.choose("유지", t.situation(status, s, net, horizon), upkeep, "any")
-        for o in upkeep:
-            if o.id in d.chosen:
-                t.do(o.action)
+    _guard(t, "유지", _upkeep, t, status, s, net, horizon)
     # 6. 확장 — 투자처 후보가 있으면 시장 조사 → 투자처(업종 · 규모) → 블록 → 칸, 없으면 플레이북의 상점 한 가지
     if not finance_ok and s.buildings:
         log.write("check", what="확장 허가", ok=False,
                   why="재무를 못 읽어 기존 시설 순이익을 모른다 — 이번엔 확장 판단을 미룬다")
     elif pb.invest_specs or pb.production_types:
-        _grow(t, status, s, net, horizon)
+        _guard(t, "확장", _grow, t, status, s, net, horizon)
     else:
         ok, why = may_expand(s, net, pb, horizon, idle_lots=len(t.idle))
         log.write("check", what="확장 허가", ok=ok, why=why)

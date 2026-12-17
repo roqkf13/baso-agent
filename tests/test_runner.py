@@ -2,6 +2,7 @@ import itertools
 import json
 from dataclasses import replace
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 
@@ -399,8 +400,12 @@ def test_entry_resolves_token_scope_and_file():
     assert (p["env"], p["scope"], p["tag"]) == ("BASO_TOKEN_REHEARSAL", "리허설", None)
     p = entry.resolve(a(real=True), main, DEFAULT)
     assert (p["env"], p["scope"], p["tag"]) == ("BASO_MCP_TOKEN", "실회사", "real")
-    assert p["end"] == datetime(2026, 12, 19, 8, 0, tzinfo=timezone.utc)
-    assert entry.resolve(a(real=True), datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc), DEFAULT) is None
+    # 실제 회사는 시간 창이 아니라 시즌 끝까지 — 사람 없이도 운영 · 전략 점검이 이어진다(2026-12-17 21시)
+    season_end = datetime(2026, 12, 21, 0, 0, tzinfo=timezone.utc)
+    assert p["end"] == season_end and p["horizon"] == "season"
+    between = entry.resolve(a(real=True), datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc), DEFAULT)
+    assert between is not None and between["end"] == season_end                      # 리허설 · 본대회 사이에도
+    assert entry.resolve(a(real=True), datetime(2026, 12, 21, 0, 1, tzinfo=timezone.utc), DEFAULT) is None
     p = entry.resolve(a(direct=True), datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc), DEFAULT)
     assert (p["env"], p["scope"], p["end"]) == ("BASO_MCP_TOKEN", "직접", None)
 
@@ -448,11 +453,46 @@ def test_entry_chains_next_run_only_inside_window_after_clean_run():
     plan = {"end": end}
     at = lambda h, m=0: datetime(2026, 12, 18, h, m, tzinfo=timezone.utc)
     assert entry.should_continue(plan, 0, at(3), dry_run=False) is True
-    assert entry.should_continue(plan, 1, at(3), dry_run=False) is False          # 실패한 실행은 잇지 않는다(사람이 본다)
+    # 사람 없이 돈다 — 실패(서버 · 하이쿠 장애)도 쉬었다 잇는다. 토큰이 무효(2)면 다시 걸어도 소용없어 멈춘다
+    assert entry.should_continue(plan, 1, at(3), dry_run=False) is True
+    assert entry.should_continue(plan, 2, at(3), dry_run=False) is False
+    assert (entry.backoff_seconds(0), entry.backoff_seconds(1)) == (0, 180)
     assert entry.should_continue(plan, 0, at(3), dry_run=True) is False
     assert entry.should_continue(plan, 0, at(8, 58), dry_run=False) is False      # 창이 거의 끝났다
     assert entry.should_continue({"end": None}, 0, at(3), dry_run=False) is False  # --direct 는 한 번만
     assert entry.should_continue(None, 0, at(3), dry_run=False) is False           # 운영 시간 아님
+
+
+def test_entry_keeps_chaining_when_the_run_itself_crashes(tmp_path, monkeypatch):
+    import run as entry
+    out = tmp_path / "out"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    monkeypatch.setenv("BASO_MCP_TOKEN", "lnk_" + "x" * 40)
+    monkeypatch.setattr(entry, "run", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("뜻밖의 오류")))
+    monkeypatch.setattr(entry, "DecisionLog", lambda *a, **k: DecisionLog(tmp_path, scope="실회사", tag="real"))
+    monkeypatch.setattr(entry, "datetime", type("D", (datetime,), {"now": classmethod(
+        lambda cls, tz=None: datetime(2026, 12, 19, 2, 0, tzinfo=timezone.utc))}))
+    assert entry.main(["--real", "--minutes", "1"]) == 1
+    assert "continue=true" in out.read_text() and "backoff=180" in out.read_text()
+
+
+def test_workflow_chains_with_backoff_and_knows_season_end():
+    # 실행 단계가 출력을 못 남겨도(설치 실패 · 강제 종료) 시즌 안이면 쉬었다 다시 건다 — 예비 cron 은 한 번도 안 돌았다
+    wf = (Path(__file__).resolve().parents[1] / ".github" / "workflows" / "agent.yml").read_text()
+    assert f'SEASON_END: "{DEFAULT.real_until}"' in wf
+    assert "steps.run.outputs.backoff" in wf and "steps.run.outputs.continue" in wf
+
+
+def test_one_broken_feature_does_not_stop_the_day(tmp_path, monkeypatch):
+    # 사람 없이 돈다 — 전략 점검이 뜻밖의 오류를 내도 유지 · 확장은 그날 그대로 한다
+    import baso.runner as runner_mod
+    monkeypatch.setattr(runner_mod, "_strategy_review", lambda *a, **k: 1 / 0)
+    measured(tmp_path)
+    decider = FakeDecider([("hold",)])
+    tick(prod_client(), decider, PROD, log_at(tmp_path), horizon_days=2000)
+    assert [p for p, _, _ in decider.seen] == ["투자처"]
+    err = [r for r in records(tmp_path) if r["kind"] == "error"]
+    assert err and err[0]["where"] == "전략 점검" and "ZeroDivisionError" in err[0]["error"]
 
 
 def test_entry_writes_continue_to_github_output(tmp_path, monkeypatch):

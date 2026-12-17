@@ -214,3 +214,20 @@ def test_upkeep_wage_option_for_elective_clinic_while_hiring():
     opts = by_id(upkeep_options(snap(beauty), DEFAULT))
     assert opts["wage:1787"].action.args == {"buildingId": 1787, "wageLevel": DEFAULT.clinic_wage_while_hiring}
     assert "의사 현재" in opts["wage:1787"].data and "피부" in opts["wage:1787"].summary
+
+
+def test_medical_crew_cut_option_after_ramp_is_haiku_only():
+    # 설계(2026-12-17): 가동 초기가 끝난 뒤 인건비를 못 덮으면 의사 목표나 임금을 낮춘다 — 의사 목표 쪽이 빠져 있었다
+    from baso.decide import rule_default
+    def settled(eco):
+        eco["buildings"][0]["crew"].update(min=2, target=5, actual=5, wageLevel=1.0, wagePerHead=30_000)
+        eco["buildings"][0]["ramp"] = {"daysLeft": 0}
+    opts = upkeep_options(snap(settled), DEFAULT)
+    o = by_id(opts)["crewcut:1787"]
+    assert o.action.args == {"buildingId": 1787, "crewTarget": 2}
+    assert o.data["월 인건비 감소 추정"] == 3 * 30_000 and o.data["하이쿠만"] is True
+    assert "crewcut:1787" not in rule_default("유지", opts, "any", "하이쿠 없음").chosen
+    def ramping(eco):
+        settled(eco)
+        eco["buildings"][0]["ramp"] = {"daysLeft": 10}
+    assert "crewcut:1787" not in by_id(upkeep_options(snap(ramping), DEFAULT))

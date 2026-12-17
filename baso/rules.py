@@ -128,4 +128,12 @@ def upkeep_options(s: Snapshot, pb: Playbook, retail_base: Mapping[str, float] |
                 out.append(Option(f"wagedown:{b.id}", o.summary, o.action,
                                   {**o.data, "1명 월 임금": b.wage_per_head, "월 인건비 감소 추정": save,
                                    "하이쿠만": True}))   # 규칙 기본값은 고르지 않는다 — 그만둘 수 있다
+            if b.ramp_days_left == 0 and b.crew_target > b.crew_min > 0:
+                save = round((b.crew_target - b.crew_min) * b.wage_per_head)
+                o = _configure(
+                    b, f"{where} 의사 목표 {b.crew_target}→{b.crew_min}(최소) — 월 인건비 약 ${save:,} 감소. 처리 한도도 그만큼 줄고, "
+                       f"다시 늘리려면 채용이 느리다(의사 · 전문의는 시장에 모자란다). 인건비를 못 덮는 시설에서 고른다",
+                    "crew", crewTarget=b.crew_min)
+                out.append(Option(f"crewcut:{b.id}", o.summary, o.action,
+                                  {**o.data, "1명 월 임금": b.wage_per_head, "월 인건비 감소 추정": save, "하이쿠만": True}))
     return out
