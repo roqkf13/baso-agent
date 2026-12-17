@@ -65,6 +65,15 @@ def test_run_report_stays_within_limits_on_long_run():
             assert len(s["table"]["rows"]) <= 40
 
 
+def test_owner_context_carries_agent_lessons(tmp_path):
+    from baso.owner import _context
+    log = log_at(tmp_path)
+    log.write("lesson", day=230, lessons=[{"교훈": "성형외과는 짓지 않는다", "근거": "전문의 0/15"}])
+    ctx = _context(FakeClient({}), log)
+    assert ctx["에이전트가 남긴 교훈"] == [{"교훈": "성형외과는 짓지 않는다", "근거": "전문의 0/15"}]
+    assert "되돌아보기" in ctx["자동 운영이 하는 일"]
+
+
 def test_run_submits_report_at_end(tmp_path):
     client = opening_client()
     client.responses["submit_report"] = {"reportId": 7}   # 실서버 응답 키(2026-12-17 요청 138 → reportId 242)

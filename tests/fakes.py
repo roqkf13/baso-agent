@@ -55,7 +55,7 @@ class FakeWriter:
         self.outs = list(outs)
         self.seen: list[tuple[str, dict]] = []
 
-    def write(self, task: str, situation: dict, schema: dict):
+    def write(self, task: str, situation: dict, schema: dict, system: str | None = None):
         self.seen.append((task, situation))
         out = self.outs.pop(0)
         if isinstance(out, Exception):

@@ -525,6 +525,7 @@ def test_invest_picks_kind_then_block_and_cell_then_builds_and_staffs_clinic(tmp
     assert calls["configure_building"] == {"buildingId": 901, "crewTarget": 12, "wageLevel": INVEST.clinic_wage_while_hiring}
     plan = [r for r in records(tmp_path) if r["kind"] == "plan"]
     assert plan and plan[0]["spec"] == "beauty_clinic:large" and (plan[0]["x"], plan[0]["y"]) == (25, 31)
+    assert plan[0]["est_month"] == 221_390 and plan[0]["day"] == status()["gameDate"]["dayIndex"]   # 되돌아보기가 견줄 예상
 
 
 def test_invest_hold_spends_nothing(tmp_path):
@@ -577,3 +578,100 @@ def test_log_file_date_and_time_are_kst(tmp_path):
     f = tmp_path / "log" / "auto" / "2026-12-18-real.jsonl"
     assert f.exists()
     assert json.loads(f.read_text().splitlines()[0])["t"] == "2026-12-18T01:00:00+09:00"
+
+
+# ---- 되돌아보기 -------------------------------------------------------------------
+from baso.llm import LlmFailed   # noqa: E402
+from tests.fakes import FakeWriter   # noqa: E402
+
+TODAY = status()["gameDate"]["dayIndex"]
+FIN = {"period": "30d", "facilities": [
+    {"buildingId": 1797, "x": 25, "y": 31, "type": "shop", "periodProfit": 31762, "yesterdayProfit": 2221}]}
+LESSONS = {"observation": "마트 직원을 사흘 동안 9→5→7 로 바꿨지만 어제 순이익은 1,500→1,350",
+           "lessons": [{"evidence": "직원 목표 방향 바뀜 1번, 어제 순이익 1,500→1,350", "lesson": "마트 직원은 사흘에 한 번만 바꾼다"}]}
+
+
+def upkeep_client(**over):
+    responses = {"get_status": status(cash=1_000_000), "get_economy": fixture("economy.json"),
+                 "get_world": world(land=[(25, 31), (44, 48)], built=[(25, 31), (44, 48)]),
+                 "get_facility_finance": FIN, "get_catalog": fixture("catalog.json"), "configure_building": {"id": 1797}}
+    responses.update(over)
+    return FakeClient(responses)
+
+
+def agent(picks, outs):
+    d = FakeDecider(picks)
+    w = FakeWriter(outs)
+    d.write = w.write
+    return d, w
+
+
+def test_tick_records_facilities_with_yesterday_profit(tmp_path):
+    tick(upkeep_client(), FakeDecider([()]), FAST, log_at(tmp_path), horizon_days=210)
+    fac = [r for r in records(tmp_path) if r["kind"] == "facilities"]
+    assert len(fac) == 1 and fac[0]["day"] == TODAY
+    row = next(r for r in fac[0]["rows"] if r["id"] == 1797)
+    assert (row["net30"], row["yday"]) == (31762, 2221)
+
+
+def test_upkeep_options_carry_history_of_previous_days(tmp_path):
+    old = log_at(tmp_path)
+    old.write("facilities", day=TODAY - 1, rows=[{"id": 1797, "crew_target": 9, "crew_actual": 9, "yday": 1500}])
+    old.write("decision", point="유지", day=TODAY - 1, chosen=["price:1797"], reasons={}, source="haiku")
+    decider = FakeDecider([()])
+    tick(upkeep_client(), decider, FAST, log_at(tmp_path), horizon_days=210)
+    opt = next(o for o in decider.seen[0][2] if o.id == "price:1797")
+    days = opt.data["최근 조정과 실적"]["날마다"]
+    assert days[0] == {"일": TODAY - 1, "직원 목표": 9, "직원 실제": 9, "어제 순이익": 1500, "그날 한 조정": ["값"]}
+    assert days[-1]["일"] == TODAY and days[-1]["어제 순이익"] == 2221
+
+
+def test_review_writes_lessons_and_same_day_decisions_see_them(tmp_path):
+    decider, writer = agent([()], [LESSONS])
+    tick(upkeep_client(), decider, FAST, log_at(tmp_path), horizon_days=210)
+    task, ctx = writer.seen[0]
+    assert "되돌아보기" in task and "시설별 최근 조정과 실적" in ctx and "투자 예상과 실적" in ctx
+    lesson = [r for r in records(tmp_path) if r["kind"] == "lesson"]
+    assert lesson and lesson[0]["day"] == TODAY and lesson[0]["lessons"][0]["교훈"] == "마트 직원은 사흘에 한 번만 바꾼다"
+    assert decider.seen[0][1]["내가 남긴 교훈"] == ["마트 직원은 사흘에 한 번만 바꾼다 (근거: 직원 목표 방향 바뀜 1번, 어제 순이익 1,500→1,350)"]
+
+
+def test_review_waits_n_days_and_lessons_carry_to_next_run(tmp_path):
+    log_at(tmp_path).write("lesson", day=TODAY - 2, lessons=[{"교훈": "성형외과는 짓지 않는다", "근거": "전문의 0/15"}])
+    decider, writer = agent([()], [])
+    tick(upkeep_client(), decider, FAST, log_at(tmp_path), horizon_days=210)
+    assert writer.seen == []                                          # 7일이 안 지났다
+    assert decider.seen[0][1]["내가 남긴 교훈"] == ["성형외과는 짓지 않는다 (근거: 전문의 0/15)"]
+
+
+def test_review_failure_keeps_old_lessons_and_tick_goes_on(tmp_path):
+    log_at(tmp_path).write("lesson", day=TODAY - 30, lessons=[{"교훈": "옛 교훈", "근거": "e"}])
+    decider, writer = agent([("price:1797",)], [LlmFailed("시간 초과")])
+    client = upkeep_client()
+    tick(client, decider, FAST, log_at(tmp_path), horizon_days=210)
+    assert len(writer.seen) == 1 and decider.seen[0][1]["내가 남긴 교훈"] == ["옛 교훈 (근거: e)"]
+    assert not [r for r in records(tmp_path) if r["kind"] == "lesson" and r.get("day") == TODAY]
+    assert any(r["kind"] == "note" and "되돌아보기" in r["text"] for r in records(tmp_path))
+    assert [c[1]["buildingId"] for c in client.calls if c[0] == "configure_building"] == [1797]   # 운영은 계속
+
+
+def test_review_runs_in_dry_run_but_not_without_writer(tmp_path):
+    # 되돌아보기는 게임을 바꾸지 않는다(기록에 교훈만) — dry-run 에서도 돌아 실데이터로 미리 볼 수 있다
+    decider, writer = agent([()], [LESSONS])
+    client = upkeep_client()
+    tick(client, decider, FAST, log_at(tmp_path), horizon_days=210, dry_run=True)
+    assert len(writer.seen) == 1 and mutating(client) == []
+    plain = FakeDecider([()])                                       # write 가 없는 결정기 — 되돌아보기 없이 간다
+    tick(upkeep_client(), plain, FAST, log_at(tmp_path / "b"), horizon_days=210)
+    assert "내가 남긴 교훈" not in plain.seen[0][1]
+
+
+def test_lessons_and_plans_are_read_from_older_files_but_decisions_are_not(tmp_path):
+    at = lambda d: DecisionLog(tmp_path, clock=lambda: datetime(2026, 12, d, 2, 0, tzinfo=timezone.utc))
+    at(15).write("plan", x=1, y=2, spec="beauty_clinic:large", type="beauty_clinic", format="", size="large", cost=1)
+    at(15).write("decision", point="유지", day=1, chosen=[], reasons={}, source="haiku")
+    at(16).write("lesson", day=2, lessons=[{"교훈": "가", "근거": "나"}])
+    at(17).write("note", text="x")
+    at(18).write("note", text="y")
+    log = at(18)
+    assert log.plan_at(1, 2) is not None and log.lessons() == [{"교훈": "가", "근거": "나"}] and log.decisions() == []

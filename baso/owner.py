@@ -119,7 +119,8 @@ def run_report(records: list[dict], cash_before: float | None = None) -> dict | 
 
 REPORT_TYPES = ("status", "recommend", "plan", "improve")
 CAN_DO = ("투자처 고르기(편의점 · 소형 마트 · 피부·미용 클리닉 · 성형외과의 업종 · 규모를 실측 월 수익률로 비교, "
-          "실측이 없으면 가치 상위 회사 시설을 조사) · 짓기(블록 조사 · 땅 매입 · 건설) · 품목 값 · 직원 수 · 자동 매입 · 의료 시설 임금")
+          "실측이 없으면 가치 상위 회사 시설을 조사) · 짓기(블록 조사 · 땅 매입 · 건설) · 품목 값 · 직원 수 · 자동 매입 · 의료 시설 임금 · "
+          "되돌아보기(며칠마다 투자 예상과 실적 · 직원과 값 조정 이력을 보고 교훈을 다시 써서 다음 결정에 쓴다)")
 
 REPLY_SCHEMA = {"type": "object", "properties": {"body": {"type": "string"}},
                 "required": ["body"], "additionalProperties": False}
@@ -150,6 +151,8 @@ def _num(v) -> float:
 def _context(client, log) -> dict:
     """답장 · 보고서에 쓸 사실 자료. 못 읽은 것은 빼고 간다(그 사실을 적는다)."""
     ctx: dict = {"자동 운영이 하는 일": CAN_DO, "최근 결정": log.recent()}
+    if log.lessons():
+        ctx["에이전트가 남긴 교훈"] = log.lessons()
     try:
         st = client.call("get_status")
         c = st.get("company") or {}

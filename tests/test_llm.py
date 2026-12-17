@@ -112,3 +112,20 @@ def test_system_prompt_weighs_idle_cash_against_build_loss():
     # 첫 실전(2026-12-17): 「유휴 현금은 가치를 늘리지 않는다」만 보고 남는 수요 17명인 성형외과를 지었다 — 반대쪽 무게도 적는다
     from baso.llm import SYSTEM
     assert "현금으로 두는 것보다 나쁘다" in SYSTEM and "관망도" in SYSTEM
+
+
+def test_write_uses_given_system_prompt_for_review():
+    from baso.llm import OWNER_SYSTEM, REVIEW_SYSTEM
+    d, msgs = decider(response({"observation": "o", "lessons": []}))
+    out, usage = d.write("되돌아보기", {"오늘(게임 일)": 230}, {"type": "object"}, system=REVIEW_SYSTEM)
+    assert out == {"observation": "o", "lessons": []} and usage.calls == 1
+    assert msgs.kwargs["system"] == REVIEW_SYSTEM and msgs.kwargs["model"] == MODEL
+    d.write("보고서", {}, {"type": "object"})
+    assert msgs.kwargs["system"] == OWNER_SYSTEM            # 안 주면 주인 응대용 그대로
+
+
+def test_prompts_explain_lessons_and_adjustment_history():
+    # 같은 가게 직원을 늘렸다 줄였다 되풀이했다(2026-12-17) — 이력과 교훈을 읽는 법을 지침에 적는다
+    from baso.llm import REVIEW_SYSTEM, SYSTEM
+    assert "내가 남긴 교훈" in SYSTEM and "최근 조정과 실적" in SYSTEM
+    assert "목표" in REVIEW_SYSTEM and "교훈" in REVIEW_SYSTEM

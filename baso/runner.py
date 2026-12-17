@@ -17,7 +17,9 @@ from baso.invest import (AP_INVEST, AP_SCOUT, fresh_measures, invest_options, me
 from baso.mcp import AuthError, ResultUnknown, ServerUnavailable, ToolError
 from baso.model import Action, Decision, Option, Snapshot, Spec, Usage
 from baso.owner import run_report, serve_owner
+from baso.llm import REVIEW_SYSTEM
 from baso.playbook import Playbook
+from baso.review import LESSON_SCHEMA, REVIEW_TASK, due, facility_rows, history, invest_results, keep_lessons, with_history
 from baso.rules import upkeep_options
 from baso.snapshot import net_30d_from, snapshot_from
 
@@ -57,15 +59,21 @@ class DecisionLog:
         self._decisions: list[dict] = []
         self._measures: list[dict] = []   # 다른 회사 시설 조사 결과(투자처 비교의 실측)
         self._plans: dict[tuple, dict] = {}   # 산 땅에 지을 것 — 건설이 실패해도 다음 실행이 같은 것을 짓게
+        self._facilities: list[dict] = []     # 틱마다 시설별 상태(직원 · 어제 순이익) — 조정 전후를 견준다
+        self._lesson: dict | None = None      # 가장 최근 되돌아보기(교훈 목록 전체)
         self.session: list[dict] = []     # 이 실행에서 쓴 기록 전부 — 끝날 때 주인 보고를 만든다
         mine = re.compile(r"^\d{4}-\d{2}-\d{2}" + re.escape(self.suffix) + "$")
-        for f in sorted(p for p in self.dir.glob("*.jsonl") if mine.match(p.name))[-2:]:
+        files = sorted(p for p in self.dir.glob("*.jsonl") if mine.match(p.name))
+        for i, f in enumerate(files):
+            old = i < len(files) - 2   # 오래된 날은 지은 계획 · 교훈만 — 시즌 내내 남아야 하는 것
             for line in f.read_text(encoding="utf-8").splitlines():
                 try:
                     rec = json.loads(line)
                 except ValueError:
                     continue
                 if scope is not None and rec.get("scope") != scope:
+                    continue
+                if old and rec.get("kind") not in ("plan", "lesson"):
                     continue
                 self._keep(rec)
 
@@ -88,12 +96,32 @@ class DecisionLog:
             self._measures.append(rec)
         elif kind == "plan" and isinstance(rec.get("x"), int) and isinstance(rec.get("y"), int):
             self._plans[(rec["x"], rec["y"])] = rec
+        elif kind == "facilities":
+            self._facilities = (self._facilities + [rec])[-60:]
+        elif kind == "lesson":
+            self._lesson = rec
 
     def measures(self) -> list[dict]:
         return list(self._measures)
 
     def plan_at(self, x: int, y: int) -> dict | None:
         return self._plans.get((x, y))
+
+    def plans(self) -> list[dict]:
+        return list(self._plans.values())
+
+    def decisions(self) -> list[dict]:
+        return list(self._decisions)
+
+    def facilities(self) -> list[dict]:
+        return list(self._facilities)
+
+    def lessons(self) -> list[dict]:
+        return list((self._lesson or {}).get("lessons") or [])
+
+    def lesson_day(self) -> int | None:
+        day = (self._lesson or {}).get("day")
+        return day if isinstance(day, int) else None
 
     @staticmethod
     def _line(r: dict) -> str:
@@ -104,6 +132,8 @@ class DecisionLog:
         if k == "action":
             tail = "dry-run" if r.get("dry_run") else (f"오류: {r['error']}" if "error" in r else _brief(r.get("result", ""), 120))
             return f"[행동] {r['tool']} {_brief(r['args'], 120)} → {tail}"
+        if k == "facilities":
+            return f"[facilities] 게임 {r.get('day')}일 · 시설 {len(r.get('rows') or [])}곳의 직원 · 어제 순이익"
         rest = {key: v for key, v in r.items() if key not in ("t", "kind")}
         return f"[{k}] {_brief(rest, 300)}"
 
@@ -261,6 +291,9 @@ class _Tick:
                     for b in s.buildings],
             "시설 30일 순이익": {f"{x},{y}": v for (x, y), v in net.items()},
         }
+        lessons = self.log.lessons()
+        if lessons:   # 되돌아보기에서 하이쿠가 직접 쓴 교훈 — 다음 결정마다 함께 간다
+            base["내가 남긴 교훈"] = [f"{x['교훈']} (근거: {x['근거']})" if x.get("근거") else x["교훈"] for x in lessons]
         if self.pb.invest_specs:
             return {**base,
                     "가동 초기라 실적에서 뺀 시설": {
@@ -305,12 +338,17 @@ def tick(client, decider: Decider | None, pb: Playbook, log: DecisionLog, *, hor
     status, s = t.settle(status)
     horizon = horizon_days if horizon_days is not None else int(status["season"].get("fullDaysLeft") or 0)
     try:
-        net, finance_ok = net_30d_from(client.call("get_facility_finance", {"period": "30d"})), True
+        finance = client.call("get_facility_finance", {"period": "30d"})
+        net, finance_ok = net_30d_from(finance), True
     except (ServerUnavailable, ToolError) as e:   # 시설이 없는 새 회사에서 오류일 수 있다 — 틱을 멈추지 않는다
         log.write("note", text=f"재무를 못 읽었다 — {e}")
-        net, finance_ok = {}, False
-    # 5. 유지 — 하이쿠가 여럿 고른다
-    upkeep = upkeep_options(s, pb, t.retail_base(s))
+        finance, net, finance_ok = None, {}, False
+    if s.buildings:   # 그날 아침 시설별 상태 — 다음 결정 · 되돌아보기가 조정 전후를 견준다
+        log.write("facilities", day=s.day_index, rows=facility_rows(s, finance))
+    _review(t, s, finance)
+    # 5. 유지 — 하이쿠가 여럿 고른다. 선택지마다 그 시설의 최근 조정과 실적을 붙인다
+    upkeep = with_history(upkeep_options(s, pb, t.retail_base(s)), log.facilities(), log.decisions(), pb.history_days,
+                          pb.history_span_days)
     if upkeep:
         d = t.choose("유지", t.situation(status, s, net, horizon), upkeep, "any")
         for o in upkeep:
@@ -333,6 +371,29 @@ def tick(client, decider: Decider | None, pb: Playbook, log: DecisionLog, *, hor
               ap=(final.get("actionPoints") or {}).get("left"), acted=t.acted, llm_calls=t.usage.calls,
               input_tokens=t.usage.input_tokens, output_tokens=t.usage.output_tokens)
     return t.usage
+
+
+def _review(t: _Tick, s: Snapshot, finance: dict | None) -> None:
+    """되돌아보기 — review_every_days 마다 하이쿠가 투자 예상 · 실적과 조정 이력을 보고 교훈을 다시 쓴다(행동력 안 듦).
+    실패하면 지난 교훈을 그대로 쓴다."""
+    writer = t.decider if hasattr(t.decider, "write") else None
+    if writer is None or not due(t.log.lesson_day(), s.day_index, t.pb.review_every_days):
+        return
+    facs, decs = t.log.facilities(), t.log.decisions()
+    ctx = {"오늘(게임 일)": s.day_index, "지난 교훈": t.log.lessons(),
+           "투자 예상과 실적": invest_results(t.log.plans(), s, finance, decs),
+           "시설별 최근 조정과 실적": {f"{b.type}({b.x},{b.y}) id {b.id}": h for b in s.buildings
+                                if (h := history(facs, decs, b.id, t.pb.history_days, t.pb.history_span_days))},
+           "읽는 법": "날마다의 직원 목표 · 어제 순이익은 그날 아침 값이고, 그날 한 조정은 그 뒤에 했다 — 효과는 다음 날부터 보인다",
+           "최근 결정": t.log.recent(15)}
+    try:
+        out, used = writer.write(REVIEW_TASK, ctx, LESSON_SCHEMA, system=REVIEW_SYSTEM)
+    except Exception as e:
+        t.log.write("note", text=f"되돌아보기를 못 했다 — 지난 교훈을 그대로 쓴다({type(e).__name__})")
+        return
+    t.usage = t.usage + (used or Usage())
+    t.log.write("lesson", day=s.day_index, observation=str((out or {}).get("observation") or "")[:500],
+                lessons=keep_lessons(out, t.pb.max_lessons))
 
 
 def _read(t: _Tick, key: str, tool: str, args: dict | None = None):
@@ -492,7 +553,7 @@ def _expand(t: _Tick, status: dict, s: Snapshot, net: dict, horizon: int, plan: 
     if plan:
         x, y = cell.action.args["x"], cell.action.args["y"]
         t.log.write("plan", x=x, y=y, spec=plan.spec.key, type=plan.spec.type, format=plan.spec.kind,
-                    size=plan.spec.size, cost=plan.cost)
+                    size=plan.spec.size, cost=plan.cost, day=s.day_index, est_month=plan.est_month)
     t.settle()   # 산 땅에 바로 짓고 설정한다 — 놀리면 재산세만 낸다
 
 
