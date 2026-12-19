@@ -1,0 +1,75 @@
+name: 자동 운영(본대회 평가)
+
+# 본대회(12-19 10:00~17:00 KST) 평가 회사를 평가용 토큰(BASO_TOKEN_MAIN, AI 전용 회사 · 평가 랭킹)으로 운영한다.
+# 사용자 결정(2026-12-19): 평가용 토큰으로 진행한다. 실제 회사(agent.yml, 연결 토큰)와 따로 돈다 — 동시 실행 그룹이 다르다.
+# run.py(--real 없이)가 플레이북의 「본대회」 창 안에서만 돌고, 창이 끝나면 continue=false 로 이어 걸기를 멈춘다.
+on:
+  schedule:
+    - cron: "7,22,37,52 1-7 19 12 *"   # 예비 — 본대회 창(UTC 01~08시) 안에서만. 이어 걸기가 끊겼을 때 15분 안에 다시 돈다
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: "운영 시간(분)"
+        default: "7"
+      dry_run:
+        description: "시험 모드(게임을 바꾸지 않음)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: baso-agent-eval
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  actions: write     # 다음 실행을 스스로 이어 건다
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 설치
+        run: python -m pip install -q -r requirements.txt pytest
+      - name: 테스트(실패하면 운영하지 않는다)
+        run: python -m pytest -q
+      - name: 운영
+        id: run
+        env:
+          BASO_TOKEN_MAIN: ${{ secrets.BASO_TOKEN_MAIN }}
+          CLAUDE_API_KEY: ${{ secrets.CLAUDE_API_KEY }}
+          MINUTES: ${{ inputs.minutes || '7' }}
+          DRY_RUN: ${{ inputs.dry_run && '--dry-run' || '' }}
+        run: python run.py --minutes "$MINUTES" $DRY_RUN
+      - name: 기록 커밋
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add log/auto 2>/dev/null || true
+          if git diff --cached --quiet; then echo "기록 변화 없음"; exit 0; fi
+          git commit -q -m "운영 기록(평가) $(TZ=Asia/Seoul date '+%F %H:%M') KST"
+          for i in 1 2 3 4 5; do git pull -q --rebase && git push -q && exit 0; sleep 7; done
+          exit 1
+      # SEASON_END 는 baso/playbook.py 의 「본대회」 창 끝과 같아야 한다(테스트가 본다).
+      - name: 다음 실행 이어 걸기
+        if: always() && !cancelled()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CONT: ${{ steps.run.outputs.continue }}
+          BACKOFF: ${{ steps.run.outputs.backoff }}
+          DRY: ${{ inputs.dry_run && 'yes' || '' }}
+          SEASON_END: "2026-12-19T08:00:00Z"
+        run: |
+          if [ -n "$DRY" ]; then echo "시험 모드 — 잇지 않는다"; exit 0; fi
+          if [ "$CONT" = "false" ]; then echo "run.py 가 멈추라고 했다(토큰 무효 · 창 끝)"; exit 0; fi
+          [ "$(date -u +%s)" -lt "$(date -u -d "$SEASON_END" +%s)" ] || { echo "본대회 끝 — 잇지 않는다"; exit 0; }
+          if [ -z "$CONT" ]; then echo "::warning::실행 단계가 끝까지 못 갔다 — 5분 쉬었다 다시 건다"; BACKOFF=300; fi
+          sleep "${BACKOFF:-0}"
+          gh workflow run agent-eval.yml --ref "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY"

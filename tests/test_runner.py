@@ -483,6 +483,18 @@ def test_workflow_chains_with_backoff_and_knows_season_end():
     assert "steps.run.outputs.backoff" in wf and "steps.run.outputs.continue" in wf
 
 
+def test_eval_workflow_runs_main_window_with_its_own_token_and_group():
+    # 본대회 평가 회사(평가용 토큰)는 실제 회사와 따로 돈다 — 그룹이 같으면 한쪽이 다른 쪽 대기열을 밀어낸다(2026-12-19)
+    wfs = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+    wf, real = (wfs / "agent-eval.yml").read_text(), (wfs / "agent.yml").read_text()
+    name, _, end, env = next(w for w in DEFAULT.windows if w[0] == "본대회")
+    assert f'SEASON_END: "{end}"' in wf
+    assert f"{env}: ${{{{ secrets.{env} }}}}" in wf
+    assert "python run.py --minutes" in wf and "--real" not in wf.split("run: python run.py")[1].splitlines()[0]
+    assert "gh workflow run agent-eval.yml" in wf
+    assert "group: baso-agent-eval" in wf and "group: baso-agent\n" in real
+
+
 def test_one_broken_feature_does_not_stop_the_day(tmp_path, monkeypatch):
     # 사람 없이 돈다 — 전략 점검이 뜻밖의 오류를 내도 유지 · 확장은 그날 그대로 한다
     import baso.runner as runner_mod
