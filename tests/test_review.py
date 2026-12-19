@@ -93,6 +93,11 @@ def test_due_every_n_days_and_first_time():
     assert due(None, 230, 7) and due(220, 230, 7) and not due(225, 230, 7) and not due(231, 230, 7)
 
 
+def test_due_after_season_reset():
+    # 2026-12-19 시즌이 다시 시작돼 게임 일이 1345 → 0 으로 돌아갔는데, 전략 점검 · 되돌아보기가 「아직 아님」으로 멈췄다
+    assert due(1345, 80, 20) and due(1348, 3, 7)
+
+
 def test_keep_lessons_cuts_count_and_length():
     out = {"observation": "o", "lessons": [{"evidence": "e" * 500, "lesson": f"교훈 {i}"} for i in range(12)]}
     kept = keep_lessons(out, n=8)

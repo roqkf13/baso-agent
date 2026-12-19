@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from baso.model import Option, Snapshot
+from baso.model import NEW_SEASON_GAP_DAYS, Option, Snapshot
 
 KIND = {"crew": "직원", "price": "값", "wage": "임금", "autobuy": "자동 매입"}   # 유지 선택지 id 앞머리
 LESSON_LEN = 200
@@ -124,7 +124,9 @@ def invest_results(plans: list[dict], s: Snapshot, finance: dict | None, decisio
 
 
 def due(last_day: int | None, day: int, every: int) -> bool:
-    return last_day is None or 0 <= day - last_day and day - last_day >= every
+    if last_day is None or last_day - day > NEW_SEASON_GAP_DAYS:   # 처음이거나 시즌이 다시 시작됐다
+        return True
+    return 0 <= day - last_day and day - last_day >= every
 
 
 def keep_lessons(out: dict, n: int) -> list[dict]:

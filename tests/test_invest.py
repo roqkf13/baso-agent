@@ -105,6 +105,16 @@ def test_fresh_measures_keep_latest_per_place_within_age():
     assert [m["profit"] for m in got] == [2, 3]
 
 
+def test_measures_from_previous_season_are_not_fresh_and_do_not_block_scouting():
+    # 시즌이 다시 시작돼 게임 일이 0 부터 — 지난 시즌(1300일대) 실측이 「미래 값」으로 남아 새 시즌 조사를 막았다(2026-12-19)
+    old = [measure(9, 9, "ranch", "large", 5, day=1300, days=60)]
+    assert fresh_measures(old, day=80, pb=PB) == []
+    assert fresh_measures([measure(9, 9, "ranch", "large", 5, day=81)], day=80, pb=PB)   # 하루 앞선 기록은 그대로
+    world = {"buildings": [{"id": 1, "x": 9, "y": 9, "type": "ranch", "size": "large", "companyId": 50}]}
+    opts = scout_options(RANKING, world, 61, [], old, day=80, pb=PB)
+    assert any("(9,9)" in o.summary for o in opts)
+
+
 RANKING = {"ranking": [{"rank": 1, "id": 50, "name": "새벽풍차공방", "value": 55_000_000},
                        {"rank": 2, "id": 40, "name": "햇살도토리제작소", "value": 45_000_000},
                        {"rank": 10, "id": 61, "name": "노을해파리제작소", "value": 28_000_000}]}

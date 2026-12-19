@@ -70,6 +70,10 @@ class Option:
 
 HOLD = Option("hold", "관망 — 이번에는 아무것도 하지 않는다", None, {})
 
+# 기록의 게임 일이 오늘보다 이만큼 넘게 뒤면 지난 시즌 기록이다 — 시즌이 다시 시작되면 게임 일이 0 부터 센다(2026-12-19).
+# 하루 이틀 앞선 기록(스냅숏이 늦게 읽힌 경우)은 같은 시즌으로 본다.
+NEW_SEASON_GAP_DAYS = 30
+
 
 @dataclass(frozen=True)
 class Spec:

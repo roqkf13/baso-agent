@@ -8,7 +8,7 @@ from __future__ import annotations
 import statistics
 from typing import Mapping, Sequence
 
-from baso.model import HOLD, Action, Option, Snapshot, Spec
+from baso.model import HOLD, NEW_SEASON_GAP_DAYS, Action, Option, Snapshot, Spec
 from baso.playbook import Playbook
 from baso.produce import PRODUCTION, production_cost, season_mul
 
@@ -213,8 +213,8 @@ def fresh_measures(measures: Sequence[dict], day: int, pb: Playbook) -> list[dic
     latest: dict[tuple, dict] = {}
     for m in measures:
         d = m.get("day")
-        if not isinstance(d, int) or day - d > pb.measure_max_age_days:
-            continue
+        if not isinstance(d, int) or day - d > pb.measure_max_age_days or d - day > NEW_SEASON_GAP_DAYS:
+            continue   # 오래됐거나 지난 시즌 것
         xy = (m.get("x"), m.get("y"))
         if xy not in latest or d >= latest[xy]["day"]:
             latest[xy] = m
@@ -233,7 +233,7 @@ def scout_options(ranking: Mapping, world: Mapping, me: int | None, prefer: Sequ
             if (m.get("daysWithData") or 0) >= pb.measure_min_days}
     # 방금 조사한 시설은 실적이 덜 쌓였어도(지은 지 며칠) 다시 조사하지 않는다 — 같은 종류의 다른 시설을 본다
     recent = {(m.get("x"), m.get("y")) for m in measures
-              if isinstance(m.get("day"), int) and day - m["day"] < pb.rescout_days}
+              if isinstance(m.get("day"), int) and -NEW_SEASON_GAP_DAYS <= day - m["day"] < pb.rescout_days}
     first = set(prefer)
     cands = sorted((b for b in world.get("buildings") or []
                     if b.get("companyId") in pos and not b.get("closed") and b.get("type") != "shop"
