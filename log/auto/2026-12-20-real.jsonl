@@ -3352,3 +3352,9 @@
 {"t": "2026-12-20T20:41:01+09:00", "kind": "error", "scope": "실회사", "where": "get_status", "error": "get_status: HTTP 525 — 4번 시도"}
 {"t": "2026-12-20T20:42:08+09:00", "kind": "error", "scope": "실회사", "where": "wait_for_next_day", "error": "ServerUnavailable: wait_for_next_day: HTTP 525 — 4번 시도"}
 {"t": "2026-12-20T20:45:57+09:00", "kind": "end", "scope": "실회사", "ticks": 1, "llm_calls": 0, "llm_asked": 0, "llm_failed": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0, "exit_code": 0}
+{"t": "2026-12-20T20:46:27+09:00", "kind": "start", "scope": "실회사", "window": "실회사(~12-21 09:00 KST 시즌 끝)", "dry_run": false, "once": false, "minutes": 7.0, "decider": "claude-haiku-5-5", "build": "투자처 후보 상점 2가지 + 1차 생산(farm, orchard, ranch) 시세 상위"}
+{"t": "2026-12-20T20:47:33+09:00", "kind": "error", "scope": "실회사", "where": "owner", "error": "ServerUnavailable: get_owner_messages: HTTP 525 — 4번 시도"}
+{"t": "2026-12-20T20:48:40+09:00", "kind": "error", "scope": "실회사", "where": "get_status", "error": "get_status: HTTP 525 — 4번 시도"}
+{"t": "2026-12-20T20:49:46+09:00", "kind": "error", "scope": "실회사", "where": "wait_for_next_day", "error": "ServerUnavailable: wait_for_next_day: HTTP 525 — 4번 시도"}
+{"t": "2026-12-20T20:53:10+09:00", "kind": "error", "scope": "실회사", "where": "wait_for_next_day", "error": "IncompleteRead: IncompleteRead(26 bytes read)"}
+{"t": "2026-12-20T20:54:17+09:00", "kind": "end", "scope": "실회사", "ticks": 1, "llm_calls": 0, "llm_asked": 0, "llm_failed": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0, "exit_code": 0}
