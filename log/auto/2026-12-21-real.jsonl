@@ -111,3 +111,7 @@
 {"t": "2026-12-21T03:42:55+09:00", "kind": "error", "scope": "실회사", "where": "owner", "error": "AttributeError: 'str' object has no attribute 'get'"}
 {"t": "2026-12-21T03:42:58+09:00", "kind": "error", "scope": "실회사", "where": "tick", "error": "AttributeError: 'str' object has no attribute 'get'"}
 {"t": "2026-12-21T03:50:17+09:00", "kind": "end", "scope": "실회사", "ticks": 1, "llm_calls": 0, "llm_asked": 0, "llm_failed": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0, "exit_code": 0}
+{"t": "2026-12-21T03:50:48+09:00", "kind": "start", "scope": "실회사", "window": "실회사(~12-21 09:00 KST 시즌 끝)", "dry_run": false, "once": false, "minutes": 7.0, "decider": "claude-haiku-5-5", "build": "투자처 후보 상점 2가지 + 1차 생산(farm, orchard, ranch) 시세 상위"}
+{"t": "2026-12-21T03:50:51+09:00", "kind": "error", "scope": "실회사", "where": "owner", "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"t": "2026-12-21T03:50:53+09:00", "kind": "error", "scope": "실회사", "where": "tick", "error": "AttributeError: 'str' object has no attribute 'get'"}
+{"t": "2026-12-21T03:58:18+09:00", "kind": "end", "scope": "실회사", "ticks": 1, "llm_calls": 0, "llm_asked": 0, "llm_failed": 0, "input_tokens": 0, "output_tokens": 0, "cost_usd": 0.0, "exit_code": 0}
